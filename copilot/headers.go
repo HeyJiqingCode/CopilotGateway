@@ -3,11 +3,8 @@ package copilot
 import (
 	"crypto/rand"
 	"encoding/hex"
-	"fmt"
-	"log/slog"
 	"net/http"
 	"os"
-	"time"
 )
 
 // 默认版本头 — 与 README 中的默认配置保持一致
@@ -45,12 +42,8 @@ func ConfigureFromEnv() {
 
 // AddHeaders 为所有上游请求补齐 VS Code Copilot 客户端头。
 func AddHeaders(req *http.Request, token string) {
-	requestID := req.Header.Get("X-Request-Id")
-	if requestID == "" {
-		requestID = GenerateRequestID()
-		req.Header.Set("X-Request-Id", requestID)
-	}
-
+	requestID := GenerateRequestID()
+	req.Header.Set("X-Request-Id", requestID)
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("User-Agent", UserAgent)
 	req.Header.Set("Editor-Version", EditorVersion)
@@ -78,9 +71,6 @@ func ModelAccessHeaders() map[string]string {
 // GenerateRequestID 生成上游请求相关性 ID。
 func GenerateRequestID() string {
 	b := make([]byte, 16)
-	if _, err := rand.Read(b); err != nil {
-		slog.Error("crypto/rand.Read failed", "error", err)
-		return fmt.Sprintf("req_fallback_%d", time.Now().UnixNano())
-	}
+	_, _ = rand.Read(b) // crypto/rand.Read never returns an error since Go 1.24
 	return "req_" + hex.EncodeToString(b)
 }

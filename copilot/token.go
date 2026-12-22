@@ -17,19 +17,29 @@ const (
 )
 
 type TokenStatusError struct {
-	StatusCode int
+	StatusCode  int
+	RateLimited bool
 }
 
 func (e *TokenStatusError) Error() string {
+	if e.RateLimited {
+		return fmt.Sprintf("copilot token request rate limited with status %d", e.StatusCode)
+	}
 	return fmt.Sprintf("copilot token request failed with status %d", e.StatusCode)
 }
 
+// IsAuthStatusError reports whether err means the stored GitHub token is no
+// longer authorized (401, or a non-rate-limit 403). GitHub may return 403 for
+// primary or secondary rate limits, which must not wipe stored credentials.
 func IsAuthStatusError(err error) bool {
 	var statusErr *TokenStatusError
 	if !errors.As(err, &statusErr) {
 		return false
 	}
-	return statusErr.StatusCode == http.StatusUnauthorized || statusErr.StatusCode == http.StatusForbidden
+	if statusErr.StatusCode == http.StatusUnauthorized {
+		return true
+	}
+	return statusErr.StatusCode == http.StatusForbidden && !statusErr.RateLimited
 }
 
 // sharedHTTPClient is reused by the GitHub sign-in and token requests to pool connections.
@@ -63,7 +73,11 @@ func FetchToken(accessToken string) (*Token, error) {
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, &TokenStatusError{StatusCode: resp.StatusCode}
+		rateLimited := resp.StatusCode == http.StatusTooManyRequests
+		if resp.StatusCode == http.StatusForbidden {
+			rateLimited = isGitHubRateLimitResponse(resp)
+		}
+		return nil, &TokenStatusError{StatusCode: resp.StatusCode, RateLimited: rateLimited}
 	}
 
 	body, err := io.ReadAll(resp.Body)
@@ -113,6 +127,16 @@ func ExtractBaseURLFromToken(token string) string {
 	return DefaultBaseURL
 }
 
+// isGitHubRateLimitResponse identifies GitHub 403 rate-limit responses via
+// standard rate-limit headers or body text so they do not clear credentials.
+func isGitHubRateLimitResponse(resp *http.Response) bool {
+	if resp.Header.Get("Retry-After") != "" || resp.Header.Get("X-RateLimit-Remaining") == "0" {
+		return true
+	}
+	snippet, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+	return strings.Contains(strings.ToLower(string(snippet)), "rate limit")
+}
+
 // IsTokenUsable checks if token is valid and has at least 5 minutes before expiry
 func (t *Token) IsTokenUsable() bool {
 	if t == nil || t.Token == "" {
@@ -121,4 +145,9 @@ func (t *Token) IsTokenUsable() bool {
 
 	// Token is considered usable if it expires in more than 5 minutes
 	return time.Until(t.ExpiresAt) > 5*time.Minute
+}
+
+// IsNotExpired reports whether t still holds a token whose expiry has not passed.
+func (t *Token) IsNotExpired() bool {
+	return t != nil && t.Token != "" && time.Now().Before(t.ExpiresAt)
 }

@@ -17,6 +17,7 @@ func RequestBodyTooLargeMessage() string {
 type UpstreamError struct {
 	StatusCode int
 	Body       []byte
+	RetryAfter string
 }
 
 func (e *UpstreamError) Error() string {
@@ -31,6 +32,9 @@ func (e *UpstreamError) Error() string {
 // w as a JSON response. This is the common "forward upstream error as-is"
 // pattern used by both the openai and anthropic handlers.
 func (e *UpstreamError) WriteRawError(w http.ResponseWriter) {
+	if e.RetryAfter != "" {
+		w.Header().Set("Retry-After", e.RetryAfter)
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(e.StatusCode)
 	_, _ = w.Write(e.Body)

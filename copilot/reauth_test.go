@@ -217,3 +217,115 @@ func TestGetValidToken_DeviceFlowStartFailureIsReported(t *testing.T) {
 		t.Fatalf("GetValidToken error = %#v, want *ReauthRequiredError with Cause and no code", err)
 	}
 }
+
+func TestGetValidToken_RateLimited403KeepsGitHubToken(t *testing.T) {
+	c := newTestAuth(t, "gho_valid")
+	c.fetchCopilotToken = func(string) (*Token, error) {
+		return nil, &TokenStatusError{StatusCode: 403, RateLimited: true}
+	}
+
+	_, err := c.GetValidToken(context.Background())
+	var reauth *ReauthRequiredError
+	if err == nil || errors.As(err, &reauth) {
+		t.Fatalf("GetValidToken error = %v, want non-reauth rate-limit error", err)
+	}
+	if c.creds.GitHubToken != "gho_valid" {
+		t.Fatalf("rate-limited 403 cleared stored GitHub token")
+	}
+}
+
+func TestGetValidToken_NearExpiryReusesUnexpiredTokenOnRefreshError(t *testing.T) {
+	c := newTestAuth(t, "gho_valid")
+	c.creds.CopilotToken = &Token{
+		Token:     "copilot-still-valid",
+		ExpiresAt: time.Now().Add(3 * time.Minute),
+		BaseURL:   DefaultBaseURL,
+	}
+	c.fetchCopilotToken = func(string) (*Token, error) {
+		return nil, errors.New("temporary 503")
+	}
+
+	tok, err := c.GetValidToken(context.Background())
+	if err != nil || tok.Token != "copilot-still-valid" {
+		t.Fatalf("GetValidToken = (%+v, %v), want unexpired fallback token", tok, err)
+	}
+}
+
+func TestGetValidToken_DeduplicatesConcurrentRefreshAndHonorsCancel(t *testing.T) {
+	c := newTestAuth(t, "gho_valid")
+	started := make(chan struct{}, 1)
+	release := make(chan struct{})
+	var calls int
+	var callsMu sync.Mutex
+	c.fetchCopilotToken = func(string) (*Token, error) {
+		callsMu.Lock()
+		calls++
+		callsMu.Unlock()
+		select {
+		case started <- struct{}{}:
+		default:
+		}
+		<-release
+		return &Token{Token: "fresh", ExpiresAt: time.Now().Add(30 * time.Minute), BaseURL: DefaultBaseURL}, nil
+	}
+
+	ctxCancel, cancel := context.WithCancel(context.Background())
+	errCh := make(chan error, 1)
+	go func() {
+		_, err := c.GetValidToken(ctxCancel)
+		errCh <- err
+	}()
+	<-started
+
+	// Second concurrent waiter shares the same singleflight call.
+	tokCh := make(chan *Token, 1)
+	go func() {
+		tok, _ := c.GetValidToken(context.Background())
+		tokCh <- tok
+	}()
+
+	cancel()
+	if err := <-errCh; !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled caller err = %v, want context.Canceled", err)
+	}
+
+	close(release)
+	if tok := <-tokCh; tok == nil || tok.Token != "fresh" {
+		t.Fatalf("waiter token = %+v, want fresh", tok)
+	}
+	callsMu.Lock()
+	defer callsMu.Unlock()
+	if calls != 1 {
+		t.Fatalf("upstream token fetches = %d, want 1", calls)
+	}
+}
+
+func TestPollForAccessToken_RetriesTransientErrors(t *testing.T) {
+	origCheck, origStep := checkAccessTokenFunc, pollBackoffStep
+	t.Cleanup(func() {
+		checkAccessTokenFunc = origCheck
+		pollBackoffStep = origStep
+	})
+	pollBackoffStep = 5 * time.Millisecond
+
+	attempt := 0
+	checkAccessTokenFunc = func(string) (string, error) {
+		attempt++
+		switch attempt {
+		case 1:
+			return "", &devicePollError{transient: true, err: errors.New("token endpoint returned status 502")}
+		case 2:
+			return "", &devicePollError{code: "authorization_pending", err: errors.New("token error: authorization_pending")}
+		default:
+			return "gho_after_retry", nil
+		}
+	}
+
+	tok, err := pollForAccessToken("dev_code", 5*time.Millisecond, 2*time.Second)
+	if err != nil || tok != "gho_after_retry" {
+		t.Fatalf("pollForAccessToken = (%q, %v), want gho_after_retry after 502 retry", tok, err)
+	}
+	if attempt != 3 {
+		t.Fatalf("attempts = %d, want 3", attempt)
+	}
+}

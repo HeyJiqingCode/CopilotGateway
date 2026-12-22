@@ -3,11 +3,14 @@
 package copilot
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"time"
@@ -32,14 +35,19 @@ type Client struct {
 // requested explicitly: concurrent streams then share one Copilot connection.
 func NewTransport() *http.Transport {
 	return &http.Transport{
+		Proxy:                 http.ProxyFromEnvironment,
 		ForceAttemptHTTP2:     true,
-		DialContext:           (&net.Dialer{Timeout: 30 * time.Second}).DialContext,
+		DialContext:           (&net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
 		TLSClientConfig:       &tls.Config{MinVersion: tls.VersionTLS12},
 		MaxIdleConns:          100,
 		MaxIdleConnsPerHost:   20,
 		IdleConnTimeout:       120 * time.Second,
 		TLSHandshakeTimeout:   10 * time.Second,
 		ResponseHeaderTimeout: 5 * time.Minute,
+		HTTP2: &http.HTTP2Config{
+			SendPingTimeout: 30 * time.Second,
+			PingTimeout:     10 * time.Second,
+		},
 	}
 }
 
@@ -141,9 +149,17 @@ func (c *Client) Do(ctx context.Context, r Request) (*http.Response, []byte, err
 		if len(errBody) > maxErrBody {
 			return nil, nil, fmt.Errorf("upstream error response too large (exceeds %d bytes)", maxErrBody)
 		}
+		retryAfter := resp.Header.Get("Retry-After")
+		slog.Warn("upstream request returned error",
+			"method", method,
+			"endpoint", r.Endpoint,
+			"status", resp.StatusCode,
+			"retry_after", retryAfter,
+		)
 		return nil, nil, &UpstreamError{
 			StatusCode: resp.StatusCode,
 			Body:       errBody,
+			RetryAfter: retryAfter,
 		}
 	}
 
@@ -160,4 +176,31 @@ func (c *Client) Do(ctx context.Context, r Request) (*http.Response, []byte, err
 		return nil, nil, fmt.Errorf("upstream response too large (exceeds %d bytes)", maxRespBody)
 	}
 	return nil, respData, nil
+}
+
+// RelaySSE forwards an SSE stream verbatim, flushing on blank-line event
+// boundaries with no per-line size cap.
+func RelaySSE(w http.ResponseWriter, body io.Reader) error {
+	flusher, canFlush := w.(http.Flusher)
+	reader := bufio.NewReaderSize(body, 64*1024)
+	for {
+		line, err := reader.ReadBytes('\n')
+		if len(line) > 0 {
+			if _, writeErr := w.Write(line); writeErr != nil {
+				return writeErr
+			}
+			if canFlush && len(bytes.TrimRight(line, "\r\n")) == 0 {
+				flusher.Flush()
+			}
+		}
+		if errors.Is(err, io.EOF) {
+			if canFlush {
+				flusher.Flush()
+			}
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+	}
 }

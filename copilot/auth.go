@@ -8,13 +8,16 @@ import (
 	"log/slog"
 	"sync"
 	"time"
+
+	"golang.org/x/sync/singleflight"
 )
 
 type Auth struct {
-	storage   *TokenStorage
-	mu        sync.RWMutex
-	creds     *StoredCredentials
-	refreshMu sync.Mutex // serializes refresh/device-flow operations
+	storage      *TokenStorage
+	mu           sync.RWMutex
+	creds        *StoredCredentials
+	refreshMu    sync.Mutex // serializes refresh/device-flow state updates
+	refreshGroup singleflight.Group
 
 	// Network steps, replaceable in tests.
 	fetchCopilotToken func(githubToken string) (*Token, error)
@@ -47,25 +50,40 @@ func NewAuth(tokenDir string) (*Auth, error) {
 	}, nil
 }
 
-// GetValidToken returns a valid Copilot token, performing authentication if necessary
+// GetValidToken returns a valid Copilot token, performing authentication if necessary.
+// Concurrent refresh attempts share one upstream call via singleflight and honor ctx cancellation.
 func (c *Auth) GetValidToken(ctx context.Context) (*Token, error) {
 	// Fast path: check with read lock only
 	if token := c.usableToken(); token != nil {
 		return token, nil
 	}
 
-	// Slow path: serialize refreshes so only one goroutine does network I/O
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	ch := c.refreshGroup.DoChan("refresh", func() (any, error) {
+		return c.refreshOrReauth()
+	})
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case res := <-ch:
+		if res.Err != nil {
+			return nil, res.Err
+		}
+		return res.Val.(*Token), nil
+	}
+}
+
+func (c *Auth) refreshOrReauth() (*Token, error) {
 	c.refreshMu.Lock()
 	defer c.refreshMu.Unlock()
 
-	// Re-check: another goroutine may have refreshed while we waited
 	if token := c.usableToken(); token != nil {
 		return token, nil
 	}
 
-	// Network calls happen here WITHOUT holding mu, so readers are not blocked.
-
-	// If we have a GitHub token, try to refresh Copilot token
 	c.mu.RLock()
 	hasGitHubToken := c.creds.GitHubToken != ""
 	c.mu.RUnlock()
@@ -79,9 +97,14 @@ func (c *Auth) GetValidToken(ctx context.Context) (*Token, error) {
 			return token, nil
 		}
 		slog.Error("failed to refresh copilot token with stored GitHub token", "error", err)
-		// A transient failure keeps the stored token; only a rejected one
-		// (cleared by refreshCopilotToken) means the user must sign in again.
+		// A transient failure keeps the stored token; if the cached Copilot token
+		// has not actually expired yet (e.g. inside the 5-minute refresh buffer),
+		// keep serving with it rather than failing live requests.
 		if !IsAuthStatusError(err) {
+			if fallback := c.unexpiredToken(); fallback != nil {
+				slog.Warn("copilot token refresh failed; reusing unexpired token", "expires_at", fallback.ExpiresAt)
+				return fallback, nil
+			}
 			return nil, err
 		}
 	}
@@ -94,6 +117,16 @@ func (c *Auth) usableToken() *Token {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	if c.creds.CopilotToken.IsTokenUsable() {
+		return c.creds.CopilotToken
+	}
+	return nil
+}
+
+// unexpiredToken returns the cached Copilot token if it has not yet expired.
+func (c *Auth) unexpiredToken() *Token {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if c.creds.CopilotToken.IsNotExpired() {
 		return c.creds.CopilotToken
 	}
 	return nil

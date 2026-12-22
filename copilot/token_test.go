@@ -63,7 +63,9 @@ func TestIsAuthStatusError(t *testing.T) {
 		want bool
 	}{
 		{name: "401", err: &TokenStatusError{StatusCode: http.StatusUnauthorized}, want: true},
-		{name: "403", err: &TokenStatusError{StatusCode: http.StatusForbidden}, want: true},
+		{name: "403 non-rate-limit", err: &TokenStatusError{StatusCode: http.StatusForbidden}, want: true},
+		{name: "403 rate-limited", err: &TokenStatusError{StatusCode: http.StatusForbidden, RateLimited: true}, want: false},
+		{name: "429 rate-limited", err: &TokenStatusError{StatusCode: http.StatusTooManyRequests, RateLimited: true}, want: false},
 		{name: "500", err: &TokenStatusError{StatusCode: http.StatusInternalServerError}, want: false},
 		{name: "wrapped 401", err: fmt.Errorf("refresh: %w", &TokenStatusError{StatusCode: http.StatusUnauthorized}), want: true},
 		{name: "other error", err: errors.New("dial tcp: i/o timeout"), want: false},
