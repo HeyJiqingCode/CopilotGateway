@@ -32,7 +32,7 @@ func imageUpstream(t *testing.T, got *upstreamCall, status int, contentType, bod
 		io.WriteString(w, body)
 	}))
 	t.Cleanup(fake.Close)
-	uc := copilot.NewClient(testutil.TokenProvider{BaseURL: fake.URL}, nil)
+	uc := copilot.NewClient(testutil.TokenProvider{BaseURL: fake.URL})
 	return NewHandler(uc, copilot.NewModels(uc, time.Minute))
 }
 

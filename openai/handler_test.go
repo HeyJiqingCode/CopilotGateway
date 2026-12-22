@@ -62,7 +62,7 @@ func TestHandler_HandleModels(t *testing.T) {
 	defer fakeUpstream.Close()
 
 	tp := testutil.TokenProvider{BaseURL: fakeUpstream.URL}
-	uc := copilot.NewClient(tp, nil)
+	uc := copilot.NewClient(tp)
 	handler := &Handler{
 		upstream:    uc,
 		modelsCache: copilot.NewModels(uc, 5*time.Minute),
@@ -104,7 +104,7 @@ func TestHandler_HandlePassthrough(t *testing.T) {
 	defer fakeUpstream.Close()
 
 	tp := testutil.TokenProvider{BaseURL: fakeUpstream.URL}
-	uc := copilot.NewClient(tp, nil)
+	uc := copilot.NewClient(tp)
 	handler := &Handler{
 		upstream:    uc,
 		modelsCache: copilot.NewModels(uc, 5*time.Minute),
@@ -143,7 +143,7 @@ func TestServeHTTP_UnreachableUpstreamReturns502(t *testing.T) {
 	}
 	addr := ln.Addr().String()
 	ln.Close()
-	uc := copilot.NewClient(testutil.TokenProvider{BaseURL: "http://" + addr}, nil)
+	uc := copilot.NewClient(testutil.TokenProvider{BaseURL: "http://" + addr})
 	handler := NewHandler(uc, copilot.NewModels(uc, time.Minute))
 
 	for _, tc := range []struct{ method, path, body string }{

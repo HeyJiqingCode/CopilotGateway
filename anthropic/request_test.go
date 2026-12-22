@@ -135,7 +135,7 @@ func BenchmarkServeHTTPLongSession(b *testing.B) {
 		w.Write([]byte(`{}`))
 	}))
 	defer fakeUpstream.Close()
-	uc := copilot.NewClient(testutil.TokenProvider{BaseURL: fakeUpstream.URL}, nil)
+	uc := copilot.NewClient(testutil.TokenProvider{BaseURL: fakeUpstream.URL})
 	h := &Handler{upstream: uc, models: copilot.NewModels(uc, time.Hour)}
 
 	defer slog.SetDefault(slog.Default())

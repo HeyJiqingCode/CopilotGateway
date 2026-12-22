@@ -23,7 +23,7 @@ func captureUpstream(t *testing.T, got *[]byte) *Handler {
 	}))
 	t.Cleanup(fakeUpstream.Close)
 
-	uc := copilot.NewClient(testutil.TokenProvider{BaseURL: fakeUpstream.URL}, nil)
+	uc := copilot.NewClient(testutil.TokenProvider{BaseURL: fakeUpstream.URL})
 	return NewHandler(uc, copilot.NewModels(uc, 5*time.Minute))
 }
 

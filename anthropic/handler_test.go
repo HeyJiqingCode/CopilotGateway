@@ -23,7 +23,7 @@ func TestServeHTTP_UnreachableUpstreamReturns502(t *testing.T) {
 	}
 	addr := ln.Addr().String()
 	ln.Close()
-	uc := copilot.NewClient(testutil.TokenProvider{BaseURL: "http://" + addr}, nil)
+	uc := copilot.NewClient(testutil.TokenProvider{BaseURL: "http://" + addr})
 	h := NewHandler(uc, copilot.NewModels(uc, time.Minute))
 
 	for _, stream := range []string{"false", "true"} {
@@ -54,7 +54,7 @@ func TestServeHTTP_SkipsModelsLookupWithoutReasoningFields(t *testing.T) {
 	}))
 	defer fakeUpstream.Close()
 
-	uc := copilot.NewClient(testutil.TokenProvider{BaseURL: fakeUpstream.URL}, nil)
+	uc := copilot.NewClient(testutil.TokenProvider{BaseURL: fakeUpstream.URL})
 	h := NewHandler(uc, copilot.NewModels(uc, time.Minute))
 
 	body := `{"model":"claude-opus-5.5","max_tokens":16,"messages":[{"role":"user","content":"hi"}]}`

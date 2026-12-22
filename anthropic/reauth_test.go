@@ -16,7 +16,7 @@ import (
 
 func TestReauthRequired_Returns403WithDeviceCode(t *testing.T) {
 	uc := copilot.NewClient(testutil.TokenProvider{Err: &copilot.ReauthRequiredError{
-		VerificationURI: "https://github.com/login/device", UserCode: "ABCD-1234", ExpiresAt: time.Now().Add(15 * time.Minute)}}, nil)
+		VerificationURI: "https://github.com/login/device", UserCode: "ABCD-1234", ExpiresAt: time.Now().Add(15 * time.Minute)}})
 	h := &Handler{upstream: uc, models: copilot.NewModels(uc, 5*time.Minute)}
 
 	for _, stream := range []bool{false, true} {

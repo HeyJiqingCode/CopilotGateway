@@ -84,7 +84,7 @@ func main() {
 
 	// One upstream client for every handler. Its transport negotiates HTTP/2,
 	// so concurrent streams share a Copilot connection.
-	upstreamClient := copilot.NewClient(authClient, copilot.NewTransport())
+	upstreamClient := copilot.NewClient(authClient)
 
 	// Shared models cache — a single fetch populates both raw JSON (for
 	// proxying GET /v1/models) and parsed model info (for capability detection).

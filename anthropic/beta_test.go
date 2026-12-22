@@ -53,7 +53,7 @@ func serveNativeMessages(t *testing.T, body string, betas ...string) (*httptest.
 	}))
 	t.Cleanup(fakeUpstream.Close)
 
-	uc := copilot.NewClient(testutil.TokenProvider{BaseURL: fakeUpstream.URL}, nil)
+	uc := copilot.NewClient(testutil.TokenProvider{BaseURL: fakeUpstream.URL})
 	h := &Handler{upstream: uc, models: copilot.NewModels(uc, 5*time.Minute)}
 
 	req := httptest.NewRequest("POST", "/v1/messages?beta=true", strings.NewReader(body))

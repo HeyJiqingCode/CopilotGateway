@@ -224,10 +224,9 @@ func bodyLimitHandler(t *testing.T, endpoint string, serve http.HandlerFunc) htt
 	t.Helper()
 	server := httptest.NewServer(serve)
 	t.Cleanup(server.Close)
-	transport := copilot.NewTransport()
-	t.Cleanup(transport.CloseIdleConnections)
 	provider := testutil.TokenProvider{BaseURL: server.URL}
-	client := copilot.NewClient(provider, transport)
+	client := copilot.NewClient(provider)
+	t.Cleanup(client.HTTPClient.CloseIdleConnections)
 	cache := copilot.NewModels(client, time.Minute)
 	if endpoint == "/v1/messages" {
 		return anthropic.NewHandler(client, cache)

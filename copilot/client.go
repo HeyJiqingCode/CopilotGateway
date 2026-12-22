@@ -51,19 +51,14 @@ func NewTransport() *http.Transport {
 	}
 }
 
-// NewClient creates a new upstream Client.
-// If transport is non-nil it is used for the underlying http.Client;
-// otherwise a new Transport is created.
-func NewClient(tp TokenProvider, transport *http.Transport) *Client {
-	if transport == nil {
-		transport = NewTransport()
-	}
+// NewClient creates a new upstream Client with its own Transport.
+func NewClient(tp TokenProvider) *Client {
 	return &Client{
 		TokenProvider: tp,
 		HTTPClient: &http.Client{
 			// No client-level Timeout — it kills long-running streaming requests.
 			// Non-streaming requests use per-request context timeouts instead.
-			Transport: transport,
+			Transport: NewTransport(),
 		},
 	}
 }

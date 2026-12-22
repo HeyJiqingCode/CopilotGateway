@@ -96,7 +96,7 @@ func TestCacheFetchUsesModelAccessHeaders(t *testing.T) {
 	defer fakeUpstream.Close()
 
 	tp := testutil.TokenProvider{BaseURL: fakeUpstream.URL}
-	cache := NewModels(NewClient(tp, nil), time.Minute)
+	cache := NewModels(NewClient(tp), time.Minute)
 
 	if _, err := cache.GetRaw(context.Background()); err != nil {
 		t.Fatalf("GetRaw failed: %v", err)

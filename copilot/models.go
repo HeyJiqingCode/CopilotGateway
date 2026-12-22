@@ -11,11 +11,10 @@ import (
 	"golang.org/x/sync/singleflight"
 )
 
-// ModelInfo contains model metadata including supported endpoints.
+// ModelInfo contains the model metadata the gateway uses.
 type ModelInfo struct {
-	ID                 string       `json:"id"`
-	SupportedEndpoints []string     `json:"supported_endpoints"`
-	Capabilities       Capabilities `json:"capabilities"`
+	ID           string       `json:"id"`
+	Capabilities Capabilities `json:"capabilities"`
 }
 
 // Capabilities 镜像上游 /models 的 capabilities 对象(仅解析我们需要的部分)。

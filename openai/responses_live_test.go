@@ -31,7 +31,7 @@ func TestResponsesIDs_LiveCopilotReplay(t *testing.T) {
 		t.Run(strings.TrimSpace(model), func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 			defer cancel()
-			uc := copilot.NewClient(testutil.TokenProvider{Token: token, BaseURL: baseURL}, nil)
+			uc := copilot.NewClient(testutil.TokenProvider{Token: token, BaseURL: baseURL})
 			user := map[string]interface{}{"role": "user", "content": "Find the smallest positive integer x with x modulo 7 = 3, modulo 11 = 5 and modulo 13 = 8. Check the congruences, then call diagnostic_ping."}
 			request := map[string]interface{}{
 				"model": strings.TrimSpace(model), "stream": true, "store": false,

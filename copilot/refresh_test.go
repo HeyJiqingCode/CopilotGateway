@@ -25,7 +25,7 @@ func countingCatalog(t *testing.T, calls *atomic.Int32, fail *atomic.Bool) *Mode
 		w.Write([]byte(`{"data":[{"id":"model-` + string(rune('0'+n)) + `"}]}`))
 	}))
 	t.Cleanup(srv.Close)
-	return NewModels(NewClient(testutil.TokenProvider{BaseURL: srv.URL}, nil), time.Hour)
+	return NewModels(NewClient(testutil.TokenProvider{BaseURL: srv.URL}), time.Hour)
 }
 
 func TestCacheRefreshBypassesTTL(t *testing.T) {

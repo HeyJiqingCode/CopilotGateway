@@ -383,7 +383,7 @@ func TestResponsesIDs_HistoryToolContinuationAndRestart(t *testing.T) {
 	}))
 	defer fake.Close()
 	newHandler := func(disabled bool) *Handler {
-		return &Handler{upstream: copilot.NewClient(testutil.TokenProvider{BaseURL: fake.URL}, nil), DisableResponsesIDCompat: disabled}
+		return &Handler{upstream: copilot.NewClient(testutil.TokenProvider{BaseURL: fake.URL}), DisableResponsesIDCompat: disabled}
 	}
 	h := newHandler(false)
 	w := httptest.NewRecorder()
