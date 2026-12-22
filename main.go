@@ -133,7 +133,7 @@ func main() {
 			webCfg.Update = updates.newer
 		}
 		web.NewHandler(webCfg, modelsCache).Register(mux)
-		slog.Info("web ui enabled", "session_hours", webCfg.SessionHours)
+		slog.Info("web ui enabled", "session_hours", webCfg.SessionHours, "trust_proxy", webCfg.TrustProxy)
 	}
 
 	// Pre-warm models cache to avoid cold-cache latency on first request

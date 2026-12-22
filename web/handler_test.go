@@ -1,8 +1,12 @@
 package web
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
+	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -83,6 +87,17 @@ func TestConfigFromEnv(t *testing.T) {
 	}
 }
 
+func TestConfigFromEnvTrustProxy(t *testing.T) {
+	t.Setenv("COPILOTGW_WEB_USERNAME", "u")
+	t.Setenv("COPILOTGW_WEB_PASSWORD", "p")
+	for value, want := range map[string]bool{"": false, "true": true, "1": true, "yes": false} {
+		t.Setenv("COPILOTGW_WEB_TRUST_PROXY", value)
+		if cfg, _ := ConfigFromEnv(); cfg.TrustProxy != want {
+			t.Errorf("COPILOTGW_WEB_TRUST_PROXY=%q: TrustProxy = %v, want %v", value, cfg.TrustProxy, want)
+		}
+	}
+}
+
 func TestLogin(t *testing.T) {
 	mux := newTestMux(t, stubModels{})
 
@@ -160,6 +175,95 @@ func TestLogin(t *testing.T) {
 			t.Fatalf("after window expiry: status = %d, want 200", rec2.Code)
 		}
 	})
+}
+
+// tryLogin posts a password from remoteAddr with the given X-Forwarded-For lines.
+func tryLogin(mux http.Handler, password, remoteAddr string, xff ...string) int {
+	req := httptest.NewRequest(http.MethodPost, "/auth/login", strings.NewReader(`{"username":"admin","password":"`+password+`"}`))
+	req.RemoteAddr = remoteAddr
+	req.Header["X-Forwarded-For"] = xff
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	return rec.Code
+}
+
+func TestLoginLimitIgnoresForgedForwardedFor(t *testing.T) {
+	mux := newTestMux(t, stubModels{})
+	for i := range loginRateLimitMax {
+		tryLogin(mux, "wrong", "203.0.113.10:1000", fmt.Sprintf("198.51.100.%d", i))
+	}
+	if code := tryLogin(mux, "wrong", "203.0.113.10:1000", "198.51.100.200"); code != http.StatusTooManyRequests {
+		t.Errorf("new X-Forwarded-For after the limit: status = %d, want 429", code)
+	}
+	if code := tryLogin(mux, "pass123", "198.51.100.1:1000"); code != http.StatusOK {
+		t.Errorf("client whose address was forged: status = %d, want 200", code)
+	}
+}
+
+func TestClientIP(t *testing.T) {
+	for _, tt := range []struct {
+		name       string
+		trustProxy bool
+		remoteAddr string
+		xff        []string
+		want       string
+	}{
+		{"direct", false, "203.0.113.10:1000", []string{"198.51.100.1"}, "203.0.113.10"},
+		{"direct IPv6 counts the /64", false, "[2001:db8:1:2:3:4:5:6]:1000", nil, "2001:db8:1:2::/64"},
+		{"proxy appends after a forged entry", true, "10.0.0.5:1000", []string{"1.2.3.4, 203.0.113.10"}, "203.0.113.10"},
+		{"proxy adds a second header line", true, "10.0.0.5:1000", []string{"1.2.3.4", "203.0.113.10:5555"}, "203.0.113.10"},
+		{"proxy sends no usable entry", true, "10.0.0.5:1000", []string{"1.2.3.4, unknown"}, "10.0.0.5"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, "/auth/login", nil)
+			req.RemoteAddr = tt.remoteAddr
+			req.Header["X-Forwarded-For"] = tt.xff
+			h := NewHandler(Config{TrustProxy: tt.trustProxy}, stubModels{})
+			if got := h.clientIP(req); got != tt.want {
+				t.Fatalf("clientIP = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+// Requests that are already open when the limit is reached must not get a guess each.
+func TestLoginLimitCountsParallelRequests(t *testing.T) {
+	srv := httptest.NewServer(newTestMux(t, stubModels{}))
+	defer srv.Close()
+	const body = `{"username":"admin","password":"wrong"}`
+	var conns []net.Conn
+	for range loginRateLimitMax * 3 {
+		conn, err := net.Dial("tcp", srv.Listener.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		// "Expect: 100-continue" is answered once the handler reads the body.
+		fmt.Fprintf(conn, "POST /auth/login HTTP/1.1\r\nHost: x\r\nExpect: 100-continue\r\nContent-Length: %d\r\n\r\n", len(body))
+		conns = append(conns, conn)
+	}
+	guesses := 0
+	var readers []*bufio.Reader
+	for _, conn := range conns {
+		r := bufio.NewReader(conn)
+		line, err := r.ReadString('\n')
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(line, "100 Continue") {
+			r.ReadString('\n')
+			io.WriteString(conn, body)
+			readers = append(readers, r)
+		}
+	}
+	for _, r := range readers {
+		if line, _ := r.ReadString('\n'); strings.Contains(line, "401") {
+			guesses++
+		}
+	}
+	if guesses != loginRateLimitMax {
+		t.Fatalf("%d parallel requests had their password checked, want %d", guesses, loginRateLimitMax)
+	}
 }
 
 func TestPageGuard(t *testing.T) {

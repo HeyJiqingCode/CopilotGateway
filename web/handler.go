@@ -9,8 +9,8 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
-	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"strconv"
 	"strings"
@@ -34,7 +34,7 @@ type loginAttempt struct {
 	resetAt time.Time
 }
 
-// loginLimiter bounds per-IP failed login attempts in memory.
+// loginLimiter bounds per-client login attempts in memory.
 type loginLimiter struct {
 	mu       sync.Mutex
 	attempts map[string]loginAttempt
@@ -48,42 +48,34 @@ func newLoginLimiter() *loginLimiter {
 	}
 }
 
+// allow counts a login attempt, or reports how long to wait once the limit is
+// reached. It runs before the body is read, so parallel requests cannot get
+// past it; a successful login resets the count.
 func (l *loginLimiter) allow(key string) (bool, time.Duration) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	now := l.now()
-	entry, ok := l.attempts[key]
-	if !ok || !entry.resetAt.After(now) {
-		delete(l.attempts, key)
-		return true, 0
+	entry := l.attempts[key]
+	if !entry.resetAt.After(now) {
+		if len(l.attempts) >= loginLimiterMaxKeys {
+			for k, v := range l.attempts {
+				if !v.resetAt.After(now) {
+					delete(l.attempts, k)
+				}
+			}
+			// Keep memory strictly bounded even under a flood of addresses.
+			if len(l.attempts) >= loginLimiterMaxKeys {
+				clear(l.attempts)
+			}
+		}
+		entry = loginAttempt{resetAt: now.Add(loginRateLimitWin)}
 	}
 	if entry.count >= loginRateLimitMax {
 		return false, entry.resetAt.Sub(now)
 	}
-	return true, 0
-}
-
-func (l *loginLimiter) recordFailure(key string) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	now := l.now()
-	if len(l.attempts) >= loginLimiterMaxKeys {
-		for k, v := range l.attempts {
-			if !v.resetAt.After(now) {
-				delete(l.attempts, k)
-			}
-		}
-		// Keep memory strictly bounded even under spoofed-IP floods.
-		if len(l.attempts) >= loginLimiterMaxKeys {
-			clear(l.attempts)
-		}
-	}
-	entry := l.attempts[key]
-	if !entry.resetAt.After(now) {
-		entry = loginAttempt{resetAt: now.Add(loginRateLimitWin)}
-	}
 	entry.count++
 	l.attempts[key] = entry
+	return true, 0
 }
 
 func (l *loginLimiter) reset(key string) {
@@ -92,17 +84,39 @@ func (l *loginLimiter) reset(key string) {
 	delete(l.attempts, key)
 }
 
-func clientIP(r *http.Request) string {
-	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-		first, _, _ := strings.Cut(xff, ",")
-		if ip := strings.TrimSpace(first); ip != "" {
+// clientIP returns the address login attempts are counted by. Clients can forge
+// X-Forwarded-For, so it is read only behind a trusted proxy, and then only the
+// last entry, which that proxy wrote.
+func (h *Handler) clientIP(r *http.Request) string {
+	if h.cfg.TrustProxy {
+		xff := strings.Join(r.Header.Values("X-Forwarded-For"), ",")
+		if ip, ok := parseIP(xff[strings.LastIndexByte(xff, ',')+1:]); ok {
 			return ip
 		}
 	}
-	if host, _, err := net.SplitHostPort(strings.TrimSpace(r.RemoteAddr)); err == nil && host != "" {
-		return host
+	if ip, ok := parseIP(r.RemoteAddr); ok {
+		return ip
 	}
-	return strings.TrimSpace(r.RemoteAddr)
+	return r.RemoteAddr
+}
+
+// parseIP parses an address with or without a port. IPv6 is reduced to its /64
+// network, since one host can usually pick any address inside it.
+func parseIP(s string) (string, bool) {
+	s = strings.TrimSpace(s)
+	addr, err := netip.ParseAddr(s)
+	if err != nil {
+		addrPort, err := netip.ParseAddrPort(s)
+		if err != nil {
+			return "", false
+		}
+		addr = addrPort.Addr()
+	}
+	addr = addr.Unmap()
+	if addr.Is6() {
+		return netip.PrefixFrom(addr, 64).Masked().String(), true
+	}
+	return addr.String(), true
 }
 
 // Config 是 web UI 的启用配置(凭据 + 会话时长)。
@@ -110,6 +124,8 @@ type Config struct {
 	Username     string
 	Password     string
 	SessionHours int
+	// TrustProxy 表示前面有且只有一层可信反代,登录限速按它写入的 X-Forwarded-For 识别客户端。
+	TrustProxy bool
 	// APIKeys 供页面「接入信息」展示与复制,由 main 注入(与网关鉴权同一份)。
 	APIKeys []string
 	// Update 报告是否有比当前构建更新的正式版本;nil 表示不检查(由 main 注入)。
@@ -136,7 +152,14 @@ func ConfigFromEnv() (Config, bool) {
 			hours = n
 		}
 	}
-	return Config{Username: username, Password: password, SessionHours: hours}, true
+	trustProxy := false
+	if v := os.Getenv("COPILOTGW_WEB_TRUST_PROXY"); v != "" {
+		var err error
+		if trustProxy, err = strconv.ParseBool(v); err != nil {
+			slog.Warn("invalid COPILOTGW_WEB_TRUST_PROXY; X-Forwarded-For stays untrusted", "value", v)
+		}
+	}
+	return Config{Username: username, Password: password, SessionHours: hours, TrustProxy: trustProxy}, true
 }
 
 // ModelsSource 是数据端点所需的最小数据源接口(*copilot.Models 满足)。
@@ -270,7 +293,7 @@ func serveStatic(w http.ResponseWriter, path string) {
 }
 
 func (h *Handler) handleLogin(w http.ResponseWriter, r *http.Request) {
-	ip := clientIP(r)
+	ip := h.clientIP(r)
 	if ok, retryAfter := h.loginLimiter.allow(ip); !ok {
 		secs := max(1, int(math.Ceil(retryAfter.Seconds())))
 		w.Header().Set("Retry-After", strconv.Itoa(secs))
@@ -291,13 +314,11 @@ func (h *Handler) handleLogin(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": "request body too large"})
 			return
 		}
-		h.loginLimiter.recordFailure(ip)
 		slog.Warn("web login malformed request", "client_ip", ip)
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid username or password"})
 		return
 	}
 	if !h.validCredentials(req.Username, req.Password) {
-		h.loginLimiter.recordFailure(ip)
 		slog.Warn("web login failed", "client_ip", ip)
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid username or password"})
 		return

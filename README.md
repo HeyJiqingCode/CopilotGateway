@@ -45,6 +45,8 @@ A login-protected page at `/` with light and dark themes that shows the live mod
 
 **Disabled by default.** It only exists when **both** `COPILOTGW_WEB_USERNAME` and `COPILOTGW_WEB_PASSWORD` are set, otherwise all web paths return 404 and the gateway behaves as a pure API gateway, exactly as before.
 
+Sign-in allows 10 attempts per client IP every 5 minutes. Behind a reverse proxy, all clients share the proxy's IP and therefore one limit, unless `COPILOTGW_WEB_TRUST_PROXY=true` tells the gateway to use the last `X-Forwarded-For` entry. Leave it off when clients can reach the gateway directly, because they could then forge that header.
+
 ![CopilotGateway Web Dashboard](./assets/copilot-gateway-web.png)
 
 ## Quick Start
@@ -168,6 +170,7 @@ Enter the code and the gateway recovers without a restart. The same code is also
 | `COPILOTGW_WEB_USERNAME` | Web dashboard login username (dashboard enabled only when username & password are both set) | _unset — dashboard disabled_ |
 | `COPILOTGW_WEB_PASSWORD` | Web dashboard login password | _unset — dashboard disabled_ |
 | `COPILOTGW_WEB_SESSION_HOURS` | Web dashboard session lifetime (hours) | `24` |
+| `COPILOTGW_WEB_TRUST_PROXY` | Set to `true` only when every request comes through one reverse proxy that writes `X-Forwarded-For`; see [Web Dashboard](#web-dashboard) | `false` |
 
 ## Context Window
 
