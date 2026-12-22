@@ -1,6 +1,9 @@
 package openai
 
-import "encoding/json"
+import (
+	"bytes"
+	"encoding/json"
+)
 
 // autoReviewPseudoModel is the model Codex sends for automatic approval
 // review; Copilot has no model by that name.
@@ -10,7 +13,7 @@ const autoReviewPseudoModel = "codex-auto-review"
 // target. Other bodies are returned untouched so passthrough stays
 // byte-for-byte.
 func rewriteAutoReviewModel(body []byte, target string) ([]byte, bool) {
-	if target == "" {
+	if target == "" || !bytes.Contains(body, []byte(autoReviewPseudoModel)) {
 		return body, false
 	}
 	var raw map[string]json.RawMessage

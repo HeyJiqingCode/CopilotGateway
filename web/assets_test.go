@@ -47,6 +47,34 @@ func TestAssetsOnlyServeKnownFiles(t *testing.T) {
 	}
 }
 
+func TestAssetsSupportETag304(t *testing.T) {
+	mux := newTestMux(t, stubModels{})
+
+	req := httptest.NewRequest(http.MethodGet, "/web/assets/app.css", nil)
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	etag := rec.Header().Get("ETag")
+	if rec.Code != http.StatusOK || etag == "" {
+		t.Fatalf("initial GET: status = %d, ETag = %q; want 200 with non-empty ETag", rec.Code, etag)
+	}
+
+	req304 := httptest.NewRequest(http.MethodGet, "/web/assets/app.css", nil)
+	req304.Header.Set("If-None-Match", etag)
+	rec304 := httptest.NewRecorder()
+	mux.ServeHTTP(rec304, req304)
+	if rec304.Code != http.StatusNotModified || rec304.Body.Len() != 0 {
+		t.Fatalf("conditional GET: status = %d, body len = %d; want 304 with empty body", rec304.Code, rec304.Body.Len())
+	}
+
+	reqMiss := httptest.NewRequest(http.MethodGet, "/web/assets/app.css", nil)
+	reqMiss.Header.Set("If-None-Match", `"stale-etag"`)
+	recMiss := httptest.NewRecorder()
+	mux.ServeHTTP(recMiss, reqMiss)
+	if recMiss.Code != http.StatusOK || recMiss.Body.Len() == 0 {
+		t.Fatalf("mismatched ETag GET: status = %d, body len = %d; want 200 with body", recMiss.Code, recMiss.Body.Len())
+	}
+}
+
 // refreshingModels counts Refresh calls on top of stubModels.
 type refreshingModels struct {
 	stubModels

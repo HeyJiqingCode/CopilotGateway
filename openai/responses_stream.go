@@ -30,6 +30,27 @@ const (
 	maxResponsesSSEEvent = 50 << 20 // allow valid multiline events larger than one line
 )
 
+type responsesEventProbe struct {
+	Type        json.RawMessage `json:"type"`
+	OutputIndex json.RawMessage `json:"output_index"`
+	ItemID      json.RawMessage `json:"item_id"`
+	Item        json.RawMessage `json:"item"`
+	Response    json.RawMessage `json:"response"`
+}
+
+type responsesItemProbe struct {
+	ID     json.RawMessage `json:"id"`
+	Type   json.RawMessage `json:"type"`
+	CallID json.RawMessage `json:"call_id"`
+}
+
+var (
+	sseDataField  = []byte("data")
+	sseEventField = []byte("event")
+	jsonNullBytes = []byte("null")
+	sseDoneBytes  = []byte("[DONE]")
+)
+
 // streamResponses buffers one SSE event, not the response. Normal events keep
 // their original bytes (including multiline data, comments and CRLF framing).
 func streamResponses(w http.ResponseWriter, body io.Reader) error {
@@ -42,13 +63,12 @@ func streamResponses(w http.ResponseWriter, body io.Reader) error {
 		frame := scanner.Bytes()
 		data, event := sseEventData(frame)
 		terminal := isResponsesTerminationEvent("event: " + event)
-		if len(data) > 0 && !bytes.Equal(bytes.TrimSpace(data), []byte("[DONE]")) {
-			var obj map[string]json.RawMessage
-			if err := json.Unmarshal(data, &obj); err != nil {
+		if len(data) > 0 && !bytes.Equal(bytes.TrimSpace(data), sseDoneBytes) {
+			var probe responsesEventProbe
+			if err := json.Unmarshal(data, &probe); err != nil {
 				slog.Warn("cannot normalize Responses SSE JSON; forwarding event", "error", err)
-			} else if obj != nil {
-				kind := jsonString(obj["type"])
-				if kind != "" {
+			} else {
+				if kind := jsonString(probe.Type); kind != "" {
 					event = kind
 				}
 				// An explicit new response starts a new output-index namespace,
@@ -56,16 +76,12 @@ func streamResponses(w http.ResponseWriter, body io.Reader) error {
 				if event == "response.created" {
 					ids.items = make(map[int]*responseItemID)
 				}
-				changed, err := ids.normalize(obj, event)
+				rewritten, err := ids.processEvent(data, &probe, event)
 				if err != nil {
 					return fmt.Errorf("normalize Responses event %s: %w", event, err)
 				}
-				if changed {
-					encoded, err := json.Marshal(obj)
-					if err != nil {
-						return fmt.Errorf("encode Responses event %s: %w", event, err)
-					}
-					frame = replaceSSEData(frame, encoded)
+				if rewritten != nil {
+					frame = replaceSSEData(frame, rewritten)
 				}
 			}
 		}
@@ -83,6 +99,84 @@ func streamResponses(w http.ResponseWriter, body io.Reader) error {
 		return fmt.Errorf("read Responses SSE event: %w", err)
 	}
 	return nil
+}
+
+// processEvent inspects only the ID-bearing fields first so non-drifting delta
+// frames skip full map[string]json.RawMessage decoding and re-encoding.
+func (s *responsesIDs) processEvent(data []byte, probe *responsesEventProbe, kind string) ([]byte, error) {
+	if !strings.HasPrefix(kind, "response.") {
+		return nil, nil
+	}
+
+	// Fast path: high-frequency delta/part events carry only output_index + item_id.
+	if len(probe.Item) == 0 && len(probe.Response) == 0 {
+		index, ok := parseOutputIndex(probe.OutputIndex)
+		if !ok {
+			return nil, nil
+		}
+		id := jsonString(probe.ItemID)
+		if id == "" {
+			return nil, nil
+		}
+		canonical := s.associate(index, id, "", "")
+		if canonical == id {
+			return nil, nil
+		}
+		var obj map[string]json.RawMessage
+		if err := json.Unmarshal(data, &obj); err != nil {
+			return nil, err
+		}
+		obj["item_id"], _ = json.Marshal(canonical)
+		return json.Marshal(obj)
+	}
+
+	// Fast path: output_item.added / done without a response snapshot.
+	if len(probe.Item) > 0 && len(probe.Response) == 0 {
+		index, ok := parseOutputIndex(probe.OutputIndex)
+		if !ok {
+			return nil, nil
+		}
+		var ip responsesItemProbe
+		if err := json.Unmarshal(probe.Item, &ip); err != nil {
+			return nil, fmt.Errorf("decode output item %d: %w", index, err)
+		}
+		itemID := jsonString(ip.ID)
+		itemNeedsRewrite := false
+		if itemID != "" {
+			canonical := s.associate(index, itemID, jsonString(ip.Type), jsonString(ip.CallID))
+			itemNeedsRewrite = canonical != itemID
+		}
+		topID := jsonString(probe.ItemID)
+		topNeedsRewrite := false
+		if topID != "" {
+			canonical := s.associate(index, topID, "", "")
+			topNeedsRewrite = canonical != topID
+		}
+		if !itemNeedsRewrite && !topNeedsRewrite {
+			return nil, nil
+		}
+	}
+
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(data, &obj); err != nil {
+		return nil, err
+	}
+	changed, err := s.normalize(obj, kind)
+	if err != nil || !changed {
+		return nil, err
+	}
+	return json.Marshal(obj)
+}
+
+func parseOutputIndex(raw json.RawMessage) (int, bool) {
+	if len(raw) == 0 || bytes.Equal(bytes.TrimSpace(raw), jsonNullBytes) {
+		return 0, false
+	}
+	var index int
+	if json.Unmarshal(raw, &index) != nil || index < 0 {
+		return 0, false
+	}
+	return index, true
 }
 
 func (s *responsesIDs) normalize(event map[string]json.RawMessage, kind string) (bool, error) {
@@ -243,20 +337,39 @@ func splitSSEEvents(data []byte, atEOF bool) (int, []byte, error) {
 }
 
 func sseEventData(frame []byte) ([]byte, string) {
-	var data [][]byte
+	var first []byte
+	var multi []byte
+	hasFirst := false
 	var event string
-	for _, line := range bytes.Split(frame, []byte("\n")) {
+
+	rest := frame
+	for len(rest) > 0 {
+		line, next, _ := bytes.Cut(rest, []byte("\n"))
+		rest = next
 		line = bytes.TrimSuffix(line, []byte("\r"))
 		field, value, _ := bytes.Cut(line, []byte(":"))
 		value = bytes.TrimPrefix(value, []byte(" "))
-		switch string(field) {
-		case "data":
-			data = append(data, value)
-		case "event":
+		switch {
+		case bytes.Equal(field, sseDataField):
+			if !hasFirst {
+				first = value
+				hasFirst = true
+			} else {
+				if multi == nil {
+					multi = make([]byte, 0, len(first)+1+len(value))
+					multi = append(multi, first...)
+				}
+				multi = append(multi, '\n')
+				multi = append(multi, value...)
+			}
+		case bytes.Equal(field, sseEventField):
 			event = string(value)
 		}
 	}
-	return bytes.Join(data, []byte("\n")), event
+	if multi != nil {
+		return multi, event
+	}
+	return first, event
 }
 
 func replaceSSEData(frame, data []byte) []byte {

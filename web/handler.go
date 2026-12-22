@@ -2,11 +2,14 @@ package web
 
 import (
 	"context"
+	"crypto/sha256"
 	"embed"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -90,22 +93,56 @@ var assetTypes = map[string]string{
 	"apple-touch-icon.png": "image/png",
 }
 
+type embeddedAsset struct {
+	contentType string
+	data        []byte
+	etag        string
+}
+
+var preloadedAssets = loadEmbeddedAssets()
+
+func loadEmbeddedAssets() map[string]embeddedAsset {
+	assets := make(map[string]embeddedAsset, len(assetTypes))
+	for name, contentType := range assetTypes {
+		data, err := staticFS.ReadFile("static/" + name)
+		if err != nil {
+			continue
+		}
+		sum := sha256.Sum256(data)
+		assets[name] = embeddedAsset{
+			contentType: contentType,
+			data:        data,
+			etag:        fmt.Sprintf(`"%x"`, sum[:16]),
+		}
+	}
+	return assets
+}
+
+func etagMatches(ifNoneMatch, etag string) bool {
+	for _, candidate := range strings.Split(ifNoneMatch, ",") {
+		tag := strings.TrimSpace(candidate)
+		if tag == "*" || tag == etag || strings.TrimPrefix(tag, "W/") == etag {
+			return true
+		}
+	}
+	return false
+}
+
 func handleAsset(w http.ResponseWriter, r *http.Request) {
-	name := r.PathValue("file")
-	contentType, ok := assetTypes[name]
+	asset, ok := preloadedAssets[r.PathValue("file")]
 	if !ok {
 		http.NotFound(w, r)
 		return
 	}
-	data, err := staticFS.ReadFile("static/" + name)
-	if err != nil {
-		http.NotFound(w, r)
+	w.Header().Set("Content-Type", asset.contentType)
+	w.Header().Set("ETag", asset.etag)
+	// 资源随二进制发布;每次校验 ETag,未变时直接 304,升级后立即拿到新样式。
+	w.Header().Set("Cache-Control", "no-cache")
+	if etagMatches(r.Header.Get("If-None-Match"), asset.etag) {
+		w.WriteHeader(http.StatusNotModified)
 		return
 	}
-	w.Header().Set("Content-Type", contentType)
-	// 资源随二进制发布;每次校验,升级后不会拿到旧样式。
-	w.Header().Set("Cache-Control", "no-cache")
-	_, _ = w.Write(data)
+	_, _ = w.Write(asset.data)
 }
 
 // currentUser 从会话 cookie 解析当前登录用户。

@@ -103,6 +103,15 @@ func TestStreamResponse_ChatCompletions_DataDone(t *testing.T) {
 	}
 }
 
+func TestStreamResponse_ChatCompletions_LineOverOneMiB(t *testing.T) {
+	big := strings.Repeat("x", 1536*1024)
+	sse := "data: {\"choices\":[{\"delta\":{\"reasoning_opaque\":\"" + big + "\"}}]}\n\ndata: [DONE]\n"
+	got := streamResponseHelper(t, sse, "/chat/completions")
+	if got != sse {
+		t.Fatalf("got %d bytes, want %d bytes unchanged", len(got), len(sse))
+	}
+}
+
 func TestHeadersSentError(t *testing.T) {
 	inner := errors.New("read: connection reset")
 	hse := &headersSentError{err: inner}

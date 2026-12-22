@@ -52,6 +52,16 @@ func (h *Handler) handleStreamingRequest(w http.ResponseWriter, r *http.Request,
 	return nil
 }
 
+var (
+	sseDoneMarker  = []byte("data: [DONE]")
+	streamKeyBytes = []byte(`"stream"`)
+	trueLitBytes   = []byte("true")
+	termCompleted  = []byte("event: response.completed")
+	termIncomplete = []byte("event: response.incomplete")
+	termFailed     = []byte("event: response.failed")
+	termError      = []byte("event: error")
+)
+
 // streamResponse streams the SSE response line by line.
 // endpoint is used to select the correct termination strategy.
 func (h *Handler) streamResponse(w http.ResponseWriter, body io.ReadCloser, endpoint string) error {
@@ -62,70 +72,72 @@ func (h *Handler) streamResponse(w http.ResponseWriter, body io.ReadCloser, endp
 		return relayStream(w, body)
 	}
 
-	scanner := bufio.NewScanner(body)
-
-	// Increase buffer size to handle large SSE lines (default is 64KB, increase to 1MB)
-	buf := make([]byte, 0, 64*1024)
-	scanner.Buffer(buf, 1024*1024)
-
 	flusher, canFlush := w.(http.Flusher)
 	isResponses := endpoint == "/responses"
+	reader := bufio.NewReaderSize(body, 64*1024)
 
-	for scanner.Scan() {
-		line := scanner.Text()
+	for {
+		line, err := reader.ReadBytes('\n')
+		if len(line) > 0 {
+			if _, writeErr := w.Write(line); writeErr != nil {
+				return writeErr
+			}
 
-		// Write the line
-		if _, err := io.WriteString(w, line); err != nil {
-			return err
+			trimmed := bytes.TrimRight(line, "\r\n")
+			// SSE events are delimited by blank lines; flush at event boundaries.
+			if canFlush && len(trimmed) == 0 {
+				flusher.Flush()
+			}
+
+			// Chat Completions: terminate on data: [DONE].
+			// Skip this check for the Responses API — it uses event-based
+			// termination and may send data: [DONE] before response.completed.
+			if !isResponses && bytes.Equal(bytes.TrimSpace(trimmed), sseDoneMarker) {
+				slog.Debug("stream done", "endpoint", endpoint)
+				if canFlush {
+					flusher.Flush()
+				}
+				return nil
+			}
+
+			// Responses API termination events.
+			if isResponses && isResponsesTerminationEventBytes(trimmed) {
+				slog.Debug("stream termination event", "endpoint", endpoint, "event", string(bytes.TrimSpace(trimmed)))
+				// Write remaining data lines for this event, then stop.
+				for {
+					remaining, remErr := reader.ReadBytes('\n')
+					if len(remaining) > 0 {
+						if _, writeErr := w.Write(remaining); writeErr != nil {
+							return writeErr
+						}
+						if len(bytes.TrimRight(remaining, "\r\n")) == 0 {
+							break
+						}
+					}
+					if errors.Is(remErr, io.EOF) {
+						break
+					}
+					if remErr != nil {
+						return remErr
+					}
+				}
+				if canFlush {
+					flusher.Flush()
+				}
+				return nil
+			}
 		}
-		if _, err := io.WriteString(w, "\n"); err != nil {
-			return err
-		}
 
-		// SSE events are delimited by blank lines; flush at event boundaries
-		if canFlush && line == "" {
-			flusher.Flush()
-		}
-
-		// Chat Completions: terminate on data: [DONE]
-		// Skip this check for the Responses API — it uses event-based
-		// termination and may send data: [DONE] before response.completed.
-		if !isResponses && strings.TrimSpace(line) == "data: [DONE]" {
-			slog.Debug("stream done", "endpoint", endpoint)
+		if errors.Is(err, io.EOF) {
 			if canFlush {
 				flusher.Flush()
 			}
-			break
+			return nil
 		}
-
-		// Responses API termination events
-		if isResponses && isResponsesTerminationEvent(line) {
-			slog.Debug("stream termination event", "endpoint", endpoint, "event", strings.TrimSpace(line))
-			// Write remaining data lines for this event, then stop
-			for scanner.Scan() {
-				remaining := scanner.Text()
-				if _, err := io.WriteString(w, remaining); err != nil {
-					return err
-				}
-				if _, err := io.WriteString(w, "\n"); err != nil {
-					return err
-				}
-				if remaining == "" {
-					break
-				}
-			}
-			if canFlush {
-				flusher.Flush()
-			}
-			break
+		if err != nil {
+			return err
 		}
 	}
-
-	if err := scanner.Err(); err != nil {
-		return err
-	}
-
-	return nil
 }
 
 // relayStream copies an SSE stream unchanged, flushing at event boundaries.
@@ -155,6 +167,14 @@ func relayStream(w http.ResponseWriter, body io.Reader) error {
 	}
 }
 
+func isResponsesTerminationEventBytes(line []byte) bool {
+	trimmed := bytes.TrimSpace(line)
+	return bytes.Equal(trimmed, termCompleted) ||
+		bytes.Equal(trimmed, termIncomplete) ||
+		bytes.Equal(trimmed, termFailed) ||
+		bytes.Equal(trimmed, termError)
+}
+
 // isResponsesTerminationEvent checks if an SSE event line indicates
 // stream termination for the Responses API.
 func isResponsesTerminationEvent(line string) bool {
@@ -167,10 +187,17 @@ func isResponsesTerminationEvent(line string) bool {
 
 // isStreamingRequest checks if the request body wants streaming.
 func isStreamingRequest(body []byte) bool {
+	trimmed := bytes.TrimLeft(body, " \t\r\n")
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return false
+	}
+	if !bytes.Contains(trimmed, streamKeyBytes) || !bytes.Contains(trimmed, trueLitBytes) {
+		return false
+	}
 	var top struct {
 		Stream bool `json:"stream"`
 	}
-	if err := json.Unmarshal(body, &top); err != nil {
+	if err := json.Unmarshal(trimmed, &top); err != nil {
 		return false
 	}
 	return top.Stream
