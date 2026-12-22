@@ -16,6 +16,11 @@ func newTestAuth(t *testing.T, githubToken string) *Auth {
 		t.Fatalf("NewAuth: %v", err)
 	}
 	c.creds.GitHubToken = githubToken
+	// A refresh still saving credentials must finish before TempDir is removed.
+	t.Cleanup(func() {
+		c.refreshMu.Lock()
+		defer c.refreshMu.Unlock()
+	})
 	// Never reach GitHub from tests; tests that need these steps install fakes.
 	c.fetchCopilotToken = func(string) (*Token, error) {
 		return nil, errors.New("copilot token fetch disabled in tests")
@@ -235,19 +240,55 @@ func TestGetValidToken_RateLimited403KeepsGitHubToken(t *testing.T) {
 }
 
 func TestGetValidToken_NearExpiryReusesUnexpiredTokenOnRefreshError(t *testing.T) {
-	c := newTestAuth(t, "gho_valid")
-	c.creds.CopilotToken = &Token{
-		Token:     "copilot-still-valid",
-		ExpiresAt: time.Now().Add(3 * time.Minute),
-		BaseURL:   DefaultBaseURL,
+	for _, left := range []time.Duration{30 * time.Second, 3 * time.Minute} {
+		c := newTestAuth(t, "gho_valid")
+		c.creds.CopilotToken = &Token{Token: "copilot-still-valid", ExpiresAt: time.Now().Add(left), BaseURL: DefaultBaseURL}
+		c.fetchCopilotToken = func(string) (*Token, error) {
+			return nil, errors.New("temporary 503")
+		}
+
+		tok, err := c.GetValidToken(context.Background())
+		if err != nil || tok.Token != "copilot-still-valid" {
+			t.Fatalf("%v left: GetValidToken = (%+v, %v), want unexpired fallback token", left, tok, err)
+		}
 	}
+}
+
+func TestGetValidToken_NearExpiryRefreshesInBackground(t *testing.T) {
+	c := newTestAuth(t, "gho_valid")
+	c.creds.CopilotToken = &Token{Token: "current", ExpiresAt: time.Now().Add(3 * time.Minute), BaseURL: DefaultBaseURL}
+	release := make(chan struct{})
 	c.fetchCopilotToken = func(string) (*Token, error) {
-		return nil, errors.New("temporary 503")
+		<-release
+		return &Token{Token: "fresh", ExpiresAt: time.Now().Add(30 * time.Minute), BaseURL: DefaultBaseURL}, nil
 	}
 
-	tok, err := c.GetValidToken(context.Background())
-	if err != nil || tok.Token != "copilot-still-valid" {
-		t.Fatalf("GetValidToken = (%+v, %v), want unexpired fallback token", tok, err)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	tok, err := c.GetValidToken(ctx)
+	if err != nil || tok.Token != "current" {
+		close(release)
+		t.Fatalf("GetValidToken during a slow refresh = (%+v, %v), want the current token without waiting", tok, err)
+	}
+
+	// Joins the refresh already in flight, so it is saved before the test ends.
+	done := c.refreshGroup.DoChan("refresh", func() (any, error) { return c.refreshOrReauth() })
+	close(release)
+	<-done
+	if tok, err := c.GetValidToken(context.Background()); err != nil || tok.Token != "fresh" {
+		t.Fatalf("GetValidToken after the refresh = (%+v, %v), want the fresh token", tok, err)
+	}
+}
+
+func TestGetValidToken_WaitsForRefreshInLastMinute(t *testing.T) {
+	c := newTestAuth(t, "gho_valid")
+	c.creds.CopilotToken = &Token{Token: "about-to-expire", ExpiresAt: time.Now().Add(30 * time.Second), BaseURL: DefaultBaseURL}
+	c.fetchCopilotToken = func(string) (*Token, error) {
+		return &Token{Token: "fresh", ExpiresAt: time.Now().Add(30 * time.Minute), BaseURL: DefaultBaseURL}, nil
+	}
+
+	if tok, err := c.GetValidToken(context.Background()); err != nil || tok.Token != "fresh" {
+		t.Fatalf("GetValidToken = (%+v, %v), want the fresh token", tok, err)
 	}
 }
 

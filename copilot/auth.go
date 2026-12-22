@@ -53,8 +53,8 @@ func NewAuth(tokenDir string) (*Auth, error) {
 // GetValidToken returns a valid Copilot token, performing authentication if necessary.
 // Concurrent refresh attempts share one upstream call via singleflight and honor ctx cancellation.
 func (c *Auth) GetValidToken(ctx context.Context) (*Token, error) {
-	// Fast path: check with read lock only
-	if token := c.usableToken(); token != nil {
+	token := c.cachedToken()
+	if token.IsTokenUsable() {
 		return token, nil
 	}
 
@@ -65,6 +65,11 @@ func (c *Auth) GetValidToken(ctx context.Context) (*Token, error) {
 	ch := c.refreshGroup.DoChan("refresh", func() (any, error) {
 		return c.refreshOrReauth()
 	})
+	// A token that outlives this request's start is used right away while the
+	// refresh runs in the background; only the last minute waits for a new one.
+	if token.validFor(time.Minute) {
+		return token, nil
+	}
 	select {
 	case <-ctx.Done():
 		return nil, ctx.Err()
@@ -80,7 +85,7 @@ func (c *Auth) refreshOrReauth() (*Token, error) {
 	c.refreshMu.Lock()
 	defer c.refreshMu.Unlock()
 
-	if token := c.usableToken(); token != nil {
+	if token := c.cachedToken(); token.IsTokenUsable() {
 		return token, nil
 	}
 
@@ -91,17 +96,14 @@ func (c *Auth) refreshOrReauth() (*Token, error) {
 	if hasGitHubToken {
 		err := c.refreshCopilotToken()
 		if err == nil {
-			c.mu.RLock()
-			token := c.creds.CopilotToken
-			c.mu.RUnlock()
-			return token, nil
+			return c.cachedToken(), nil
 		}
 		slog.Error("failed to refresh copilot token with stored GitHub token", "error", err)
 		// A transient failure keeps the stored token; if the cached Copilot token
 		// has not actually expired yet (e.g. inside the 5-minute refresh buffer),
 		// keep serving with it rather than failing live requests.
 		if !IsAuthStatusError(err) {
-			if fallback := c.unexpiredToken(); fallback != nil {
+			if fallback := c.cachedToken(); fallback.validFor(0) {
 				slog.Warn("copilot token refresh failed; reusing unexpired token", "expires_at", fallback.ExpiresAt)
 				return fallback, nil
 			}
@@ -112,24 +114,11 @@ func (c *Auth) refreshOrReauth() (*Token, error) {
 	return nil, c.reauthRequired()
 }
 
-// usableToken returns the cached Copilot token unless it is near expiry.
-func (c *Auth) usableToken() *Token {
+// cachedToken returns the stored Copilot token, which may be nil or expired.
+func (c *Auth) cachedToken() *Token {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	if c.creds.CopilotToken.IsTokenUsable() {
-		return c.creds.CopilotToken
-	}
-	return nil
-}
-
-// unexpiredToken returns the cached Copilot token if it has not yet expired.
-func (c *Auth) unexpiredToken() *Token {
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-	if c.creds.CopilotToken.IsNotExpired() {
-		return c.creds.CopilotToken
-	}
-	return nil
+	return c.creds.CopilotToken
 }
 
 // GetToken returns a valid Copilot bearer token string. It satisfies the

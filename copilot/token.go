@@ -138,16 +138,9 @@ func isGitHubRateLimitResponse(resp *http.Response) bool {
 }
 
 // IsTokenUsable checks if token is valid and has at least 5 minutes before expiry
-func (t *Token) IsTokenUsable() bool {
-	if t == nil || t.Token == "" {
-		return false
-	}
+func (t *Token) IsTokenUsable() bool { return t.validFor(5 * time.Minute) }
 
-	// Token is considered usable if it expires in more than 5 minutes
-	return time.Until(t.ExpiresAt) > 5*time.Minute
-}
-
-// IsNotExpired reports whether t still holds a token whose expiry has not passed.
-func (t *Token) IsNotExpired() bool {
-	return t != nil && t.Token != "" && time.Now().Before(t.ExpiresAt)
+// validFor reports whether t holds a token that expires later than d from now.
+func (t *Token) validFor(d time.Duration) bool {
+	return t != nil && t.Token != "" && time.Until(t.ExpiresAt) > d
 }
