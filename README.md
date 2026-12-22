@@ -47,7 +47,8 @@ A login-protected page at `/` with light and dark themes that shows the live mod
 
 Sign-in allows 10 attempts per client IP every 5 minutes. Behind a reverse proxy, all clients share the proxy's IP and therefore one limit, unless `COPILOTGW_WEB_TRUST_PROXY=true` tells the gateway to use the last `X-Forwarded-For` entry. Leave it off when clients can reach the gateway directly, because they could then forge that header.
 
-![CopilotGateway Web Dashboard](./assets/copilot-gateway-web.png)
+![CopilotGateway Web Dashboard - 1](./assets/copilot-gateway-web-1.png)
+![CopilotGateway Web Dashboard - 2](./assets/copilot-gateway-web-2.png)
 
 ## Quick Start
 
