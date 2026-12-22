@@ -1,6 +1,7 @@
 // Shared helpers for the login page and the model catalog.
 const CGW = (() => {
   const LANG_KEY = 'cgw_lang';
+  const THEME_KEY = 'cgw_theme';
 
   // Language is remembered per browser. Each page keeps its own copy after
   // load, so switching still works when storage is blocked.
@@ -15,6 +16,38 @@ const CGW = (() => {
     try { localStorage.setItem(LANG_KEY, lang); } catch { /* storage blocked */ }
     document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
   }
+
+  // Theme defaults to the OS color scheme until the user toggles it explicitly.
+  function getTheme() {
+    let saved = null;
+    try { saved = localStorage.getItem(THEME_KEY); } catch { /* storage blocked */ }
+    if (saved === 'light' || saved === 'dark') return saved;
+    return window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+  }
+
+  function applyTheme(theme) {
+    document.documentElement.dataset.theme = theme;
+    document.documentElement.style.colorScheme = theme;
+  }
+
+  function setTheme(theme) {
+    try { localStorage.setItem(THEME_KEY, theme); } catch { /* storage blocked */ }
+    applyTheme(theme);
+  }
+
+  function toggleTheme() {
+    const next = getTheme() === 'dark' ? 'light' : 'dark';
+    setTheme(next);
+    return next;
+  }
+
+  // Apply immediately when loaded in <head> so the page never flashes the wrong theme.
+  applyTheme(getTheme());
+  window.matchMedia?.('(prefers-color-scheme: dark)').addEventListener?.('change', e => {
+    let saved = null;
+    try { saved = localStorage.getItem(THEME_KEY); } catch { /* storage blocked */ }
+    if (!saved) applyTheme(e.matches ? 'dark' : 'light');
+  });
 
   function esc(value) {
     return String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -55,5 +88,5 @@ const CGW = (() => {
     start();
   }
 
-  return { getLang, setLang, esc, icon, toast };
+  return { getLang, setLang, getTheme, setTheme, toggleTheme, esc, icon, toast };
 })();
