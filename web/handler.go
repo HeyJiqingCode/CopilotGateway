@@ -5,18 +5,105 @@ import (
 	"crypto/sha256"
 	"embed"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log/slog"
+	"math"
+	"net"
 	"net/http"
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
 //go:embed static
 var staticFS embed.FS
 
-const cookieName = "copilotgateway_session"
+const (
+	cookieName          = "copilotgateway_session"
+	maxLoginBody        = 4 << 10 // 4 KiB; login payload is just username + password
+	loginRateLimitMax   = 10
+	loginRateLimitWin   = 5 * time.Minute
+	loginLimiterMaxKeys = 4096
+)
+
+type loginAttempt struct {
+	count   int
+	resetAt time.Time
+}
+
+// loginLimiter bounds per-IP failed login attempts in memory.
+type loginLimiter struct {
+	mu       sync.Mutex
+	attempts map[string]loginAttempt
+	now      func() time.Time
+}
+
+func newLoginLimiter() *loginLimiter {
+	return &loginLimiter{
+		attempts: make(map[string]loginAttempt),
+		now:      time.Now,
+	}
+}
+
+func (l *loginLimiter) allow(key string) (bool, time.Duration) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	now := l.now()
+	entry, ok := l.attempts[key]
+	if !ok || !entry.resetAt.After(now) {
+		delete(l.attempts, key)
+		return true, 0
+	}
+	if entry.count >= loginRateLimitMax {
+		return false, entry.resetAt.Sub(now)
+	}
+	return true, 0
+}
+
+func (l *loginLimiter) recordFailure(key string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	now := l.now()
+	if len(l.attempts) >= loginLimiterMaxKeys {
+		for k, v := range l.attempts {
+			if !v.resetAt.After(now) {
+				delete(l.attempts, k)
+			}
+		}
+		// Keep memory strictly bounded even under spoofed-IP floods.
+		if len(l.attempts) >= loginLimiterMaxKeys {
+			clear(l.attempts)
+		}
+	}
+	entry := l.attempts[key]
+	if !entry.resetAt.After(now) {
+		entry = loginAttempt{resetAt: now.Add(loginRateLimitWin)}
+	}
+	entry.count++
+	l.attempts[key] = entry
+}
+
+func (l *loginLimiter) reset(key string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	delete(l.attempts, key)
+}
+
+func clientIP(r *http.Request) string {
+	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
+		first, _, _ := strings.Cut(xff, ",")
+		if ip := strings.TrimSpace(first); ip != "" {
+			return ip
+		}
+	}
+	if host, _, err := net.SplitHostPort(strings.TrimSpace(r.RemoteAddr)); err == nil && host != "" {
+		return host
+	}
+	return strings.TrimSpace(r.RemoteAddr)
+}
 
 // Config 是 web UI 的启用配置(凭据 + 会话时长)。
 type Config struct {
@@ -62,13 +149,19 @@ type ModelsSource interface {
 
 // Handler 承载 web UI 全部路由:页面、登录会话与数据端点。
 type Handler struct {
-	cfg      Config
-	sessions *sessionStore
-	models   ModelsSource
+	cfg          Config
+	sessions     *sessionStore
+	models       ModelsSource
+	loginLimiter *loginLimiter
 }
 
 func NewHandler(cfg Config, source ModelsSource) *Handler {
-	return &Handler{cfg: cfg, sessions: newSessionStore(), models: source}
+	return &Handler{
+		cfg:          cfg,
+		sessions:     newSessionStore(),
+		models:       source,
+		loginLimiter: newLoginLimiter(),
+	}
 }
 
 // Register 把 web 路由挂到 mux;未调用则所有 web 路径自然 404。
@@ -177,14 +270,39 @@ func serveStatic(w http.ResponseWriter, path string) {
 }
 
 func (h *Handler) handleLogin(w http.ResponseWriter, r *http.Request) {
+	ip := clientIP(r)
+	if ok, retryAfter := h.loginLimiter.allow(ip); !ok {
+		secs := max(1, int(math.Ceil(retryAfter.Seconds())))
+		w.Header().Set("Retry-After", strconv.Itoa(secs))
+		slog.Warn("web login rate limited", "client_ip", ip, "retry_after_s", secs)
+		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "too many failed login attempts"})
+		return
+	}
+
+	r.Body = http.MaxBytesReader(w, r.Body, maxLoginBody)
 	var req struct {
 		Username string `json:"username"`
 		Password string `json:"password"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || !h.validCredentials(req.Username, req.Password) {
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		var limitErr *http.MaxBytesError
+		if errors.As(err, &limitErr) {
+			slog.Warn("web login request body too large", "client_ip", ip)
+			writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": "request body too large"})
+			return
+		}
+		h.loginLimiter.recordFailure(ip)
+		slog.Warn("web login malformed request", "client_ip", ip)
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid username or password"})
 		return
 	}
+	if !h.validCredentials(req.Username, req.Password) {
+		h.loginLimiter.recordFailure(ip)
+		slog.Warn("web login failed", "client_ip", ip)
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid username or password"})
+		return
+	}
+	h.loginLimiter.reset(ip)
 	ttl := time.Duration(h.cfg.SessionHours) * time.Hour
 	token := h.sessions.Create(req.Username, ttl)
 	http.SetCookie(w, &http.Cookie{

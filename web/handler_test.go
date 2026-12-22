@@ -114,6 +114,52 @@ func TestLogin(t *testing.T) {
 			t.Errorf("status = %d, want 401", rec.Code)
 		}
 	})
+
+	t.Run("oversized body rejected with 413", func(t *testing.T) {
+		big := `{"username":"admin","password":"` + strings.Repeat("a", maxLoginBody+64) + `"}`
+		req := httptest.NewRequest(http.MethodPost, "/auth/login", strings.NewReader(big))
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		if rec.Code != http.StatusRequestEntityTooLarge {
+			t.Errorf("status = %d, want 413", rec.Code)
+		}
+	})
+
+	t.Run("repeated failed logins rate limited with 429 and Retry-After", func(t *testing.T) {
+		h := NewHandler(testConfig(), stubModels{})
+		now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+		h.loginLimiter.now = func() time.Time { return now }
+		limitedMux := http.NewServeMux()
+		h.Register(limitedMux)
+
+		for i := range loginRateLimitMax {
+			req := httptest.NewRequest(http.MethodPost, "/auth/login", strings.NewReader(`{"username":"admin","password":"wrong"}`))
+			req.RemoteAddr = "203.0.113.10:12345"
+			rec := httptest.NewRecorder()
+			limitedMux.ServeHTTP(rec, req)
+			if rec.Code != http.StatusUnauthorized {
+				t.Fatalf("attempt %d: status = %d, want 401", i+1, rec.Code)
+			}
+		}
+
+		req := httptest.NewRequest(http.MethodPost, "/auth/login", strings.NewReader(`{"username":"admin","password":"pass123"}`))
+		req.RemoteAddr = "203.0.113.10:12345"
+		rec := httptest.NewRecorder()
+		limitedMux.ServeHTTP(rec, req)
+		if rec.Code != http.StatusTooManyRequests || rec.Header().Get("Retry-After") == "" {
+			t.Fatalf("status = %d, Retry-After = %q; want 429 with Retry-After", rec.Code, rec.Header().Get("Retry-After"))
+		}
+
+		// Window expires -> valid login succeeds again.
+		now = now.Add(loginRateLimitWin + time.Second)
+		req2 := httptest.NewRequest(http.MethodPost, "/auth/login", strings.NewReader(`{"username":"admin","password":"pass123"}`))
+		req2.RemoteAddr = "203.0.113.10:12345"
+		rec2 := httptest.NewRecorder()
+		limitedMux.ServeHTTP(rec2, req2)
+		if rec2.Code != http.StatusOK {
+			t.Fatalf("after window expiry: status = %d, want 200", rec2.Code)
+		}
+	})
 }
 
 func TestPageGuard(t *testing.T) {
