@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/HeyJiqingCode/CopilotGateway/copilot"
@@ -356,6 +357,23 @@ func TestResponsesIDs_IOFailuresAndEOF(t *testing.T) {
 	input := `data: {"type":"response.completed","response":{"id":"final","output":[]}}`
 	if got := streamResponseHelper(t, input, "/responses"); got != input {
 		t.Fatal("EOF event lost or synthesized an extra newline")
+	}
+}
+
+// Searching the whole buffer again on every read made large events quadratic.
+func TestStreamResponses_SmallReadsStayLinear(t *testing.T) {
+	input := ": keepalive\r\n\r\n" +
+		"event: response.completed\ndata: {\"type\":\"response.completed\",\"blob\":\"" + strings.Repeat("x", 256<<10) + "\"}\n\n"
+	w := httptest.NewRecorder()
+	start := time.Now()
+	if err := streamResponses(w, iotest.OneByteReader(strings.NewReader(input))); err != nil {
+		t.Fatal(err)
+	}
+	if w.Body.String() != input {
+		t.Fatalf("stream changed: got %d bytes, want %d", w.Body.Len(), len(input))
+	}
+	if elapsed := time.Since(start); elapsed > 3*time.Second {
+		t.Fatalf("a 256 KiB event took %v", elapsed)
 	}
 }
 

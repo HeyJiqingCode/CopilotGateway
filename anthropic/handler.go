@@ -131,7 +131,7 @@ func (h *Handler) handleNativeMessagesPassthrough(w http.ResponseWriter, r *http
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
 	if err := copilot.RelaySSE(w, resp.Body); err != nil {
-		copilot.LogRequestError("native /messages stream interrupted", err)
+		copilot.AbortStream(w, "native /messages stream interrupted", err)
 	}
 }
 

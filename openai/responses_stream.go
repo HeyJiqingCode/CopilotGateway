@@ -54,7 +54,7 @@ var (
 // their original bytes (including multiline data, comments and CRLF framing).
 func streamResponses(w http.ResponseWriter, body io.Reader) error {
 	scanner := bufio.NewScanner(body)
-	scanner.Split(splitSSEEvents)
+	scanner.Split(splitSSEEvents())
 	scanner.Buffer(make([]byte, 64*1024), maxResponsesSSEEvent)
 	ids := responsesIDs{items: make(map[int]*responseItemID)}
 	flusher, canFlush := w.(http.Flusher)
@@ -308,22 +308,33 @@ func jsonString(raw json.RawMessage) string {
 }
 
 // splitSSEEvents retains the exact framing, including the delimiter. Like the
-// existing passthrough it also forwards an unterminated last event at EOF.
-func splitSSEEvents(data []byte, atEOF bool) (int, []byte, error) {
-	start := 0
-	for i, b := range data {
-		if b != '\n' {
-			continue
+// existing passthrough it also forwards an unterminated last event at EOF. The
+// scanner passes the whole pending event on every read, so the search resumes
+// where the previous one stopped.
+func splitSSEEvents() bufio.SplitFunc {
+	lineStart, searched := 0, 0
+	return func(data []byte, atEOF bool) (int, []byte, error) {
+		for {
+			i := bytes.IndexByte(data[searched:], '\n')
+			if i < 0 {
+				break
+			}
+			line := data[lineStart : searched+i]
+			searched += i + 1
+			lineStart = searched
+			if len(line) == 0 || (len(line) == 1 && line[0] == '\r') {
+				end := searched
+				lineStart, searched = 0, 0
+				return end, data[:end], nil
+			}
 		}
-		if i == start || (i == start+1 && data[start] == '\r') {
-			return i + 1, data[:i+1], nil
+		if atEOF && len(data) > 0 {
+			lineStart, searched = 0, 0
+			return len(data), data, nil
 		}
-		start = i + 1
+		searched = len(data)
+		return 0, nil, nil
 	}
-	if atEOF && len(data) > 0 {
-		return len(data), data, nil
-	}
-	return 0, nil, nil
 }
 
 func sseEventData(frame []byte) ([]byte, string) {

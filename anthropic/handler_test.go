@@ -2,6 +2,7 @@ package anthropic
 
 import (
 	"encoding/json"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -65,5 +66,30 @@ func TestServeHTTP_SkipsModelsLookupWithoutReasoningFields(t *testing.T) {
 	}
 	if modelsCalled != 0 {
 		t.Fatalf("/models called %d times, want 0 when request has no thinking/output_config", modelsCalled)
+	}
+}
+
+// An upstream that breaks off mid-stream must not look like a normal end.
+func TestServeHTTP_InterruptedStreamFailsForClient(t *testing.T) {
+	const sent = "event: ping\ndata: {}\n\n"
+	fakeUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, sent)
+		w.(http.Flusher).Flush()
+		panic(http.ErrAbortHandler)
+	}))
+	defer fakeUpstream.Close()
+	uc := copilot.NewClient(testutil.TokenProvider{BaseURL: fakeUpstream.URL})
+	gateway := httptest.NewServer(NewHandler(uc, copilot.NewModels(uc, time.Minute)))
+	defer gateway.Close()
+
+	resp, err := http.Post(gateway.URL+"/v1/messages", "application/json",
+		strings.NewReader(`{"model":"claude-opus-5.5","max_tokens":16,"stream":true,"messages":[{"role":"user","content":"hi"}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err == nil || string(body) != sent {
+		t.Fatalf("body = %q, read error = %v; want the partial stream and an error", body, err)
 	}
 }

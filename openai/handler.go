@@ -101,12 +101,7 @@ func (h *Handler) handlePassthrough(w http.ResponseWriter, r *http.Request, endp
 		ExtraHeaders: collectForwardHeaders(r),
 	}
 	if req.Stream {
-		err := h.handleStreamingRequest(w, r, req)
-		var hse *headersSentError
-		if errors.As(err, &hse) {
-			// The status line is out; all that is left is to record why the stream ended.
-			copilot.LogRequestError("streaming response interrupted", err, "endpoint", endpoint)
-		} else if err != nil {
+		if err := h.handleStreamingRequest(w, r, req); err != nil {
 			writeUpstreamFailure(w, "streaming request failed", err, "endpoint", endpoint)
 		}
 		return

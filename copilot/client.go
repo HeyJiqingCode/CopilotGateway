@@ -199,3 +199,14 @@ func RelaySSE(w http.ResponseWriter, body io.Reader) error {
 		}
 	}
 }
+
+// AbortStream logs why a relayed stream broke off and drops the client
+// connection. The status line is already out, so a plain return would look like
+// a normal end of the stream.
+func AbortStream(w http.ResponseWriter, msg string, err error, logArgs ...any) {
+	LogRequestError(msg, err, logArgs...)
+	if flusher, ok := w.(http.Flusher); ok {
+		flusher.Flush() // deliver what was already relayed
+	}
+	panic(http.ErrAbortHandler)
+}

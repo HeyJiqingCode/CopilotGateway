@@ -15,15 +15,8 @@ import (
 	"github.com/HeyJiqingCode/CopilotGateway/copilot"
 )
 
-// headersSentError wraps an error that occurred after response headers were
-// already written to the client. The caller must not attempt to write an HTTP
-// error response because the status line has already been flushed.
-type headersSentError struct{ err error }
-
-func (e *headersSentError) Error() string { return e.err.Error() }
-func (e *headersSentError) Unwrap() error { return e.err }
-
 // handleStreamingRequest forwards a streaming request and relays its SSE stream.
+// It returns an error only while the client can still get an error response.
 func (h *Handler) handleStreamingRequest(w http.ResponseWriter, r *http.Request, req copilot.Request) error {
 	resp, _, err := h.upstream.Do(r.Context(), req)
 	if err != nil {
@@ -43,7 +36,7 @@ func (h *Handler) handleStreamingRequest(w http.ResponseWriter, r *http.Request,
 
 	// Stream the response — headers are already sent at this point.
 	if err := h.streamResponse(w, resp.Body, req.Endpoint); err != nil {
-		return &headersSentError{err: err}
+		copilot.AbortStream(w, "streaming response interrupted", err, "endpoint", req.Endpoint)
 	}
 	return nil
 }
@@ -86,21 +79,16 @@ func (h *Handler) streamResponse(w http.ResponseWriter, body io.ReadCloser, endp
 			// termination and may send data: [DONE] before response.completed.
 			if !isResponses && bytes.Equal(bytes.TrimSpace(trimmed), sseDoneMarker) {
 				slog.Debug("stream done", "endpoint", endpoint)
-				// Preserve or supply the trailing blank line so standard SSE parsers emit [DONE].
-				if !bytes.HasSuffix(line, []byte("\n")) {
-					if _, writeErr := w.Write([]byte("\n")); writeErr != nil {
-						return writeErr
-					}
+				// SSE parsers emit [DONE] only after a blank line; add it here
+				// instead of waiting for the upstream to send it.
+				end := "\n"
+				if bytes.HasSuffix(line, []byte("\r\n")) {
+					end = "\r\n"
+				} else if !bytes.HasSuffix(line, []byte("\n")) {
+					end = "\n\n"
 				}
-				nextLine, nextErr := reader.ReadBytes('\n')
-				if len(nextLine) > 0 && len(bytes.TrimRight(nextLine, "\r\n")) == 0 {
-					if _, writeErr := w.Write(nextLine); writeErr != nil {
-						return writeErr
-					}
-				} else if nextErr == nil || errors.Is(nextErr, io.EOF) {
-					if _, writeErr := w.Write([]byte("\n")); writeErr != nil {
-						return writeErr
-					}
+				if _, writeErr := io.WriteString(w, end); writeErr != nil {
+					return writeErr
 				}
 				if canFlush {
 					flusher.Flush()
