@@ -96,16 +96,22 @@ func streamResponseHelper(t *testing.T, ssePayload string, endpoint string) stri
 }
 
 func TestStreamResponse_ChatCompletions_DataDone(t *testing.T) {
-	sse := "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\ndata: [DONE]\n"
+	sse := "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\ndata: [DONE]\n\n"
 	got := streamResponseHelper(t, sse, "/chat/completions")
-	if !strings.Contains(got, "data: [DONE]") {
-		t.Fatal("expected data: [DONE] in output")
+	if got != sse {
+		t.Fatalf("got %q, want %q with trailing blank line preserved", got, sse)
+	}
+
+	sseNoTrail := "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\ndata: [DONE]\n"
+	gotNoTrail := streamResponseHelper(t, sseNoTrail, "/chat/completions")
+	if !strings.HasSuffix(gotNoTrail, "data: [DONE]\n\n") {
+		t.Fatalf("got %q, want trailing blank line after [DONE]", gotNoTrail)
 	}
 }
 
 func TestStreamResponse_ChatCompletions_LineOverOneMiB(t *testing.T) {
 	big := strings.Repeat("x", 1536*1024)
-	sse := "data: {\"choices\":[{\"delta\":{\"reasoning_opaque\":\"" + big + "\"}}]}\n\ndata: [DONE]\n"
+	sse := "data: {\"choices\":[{\"delta\":{\"reasoning_opaque\":\"" + big + "\"}}]}\n\ndata: [DONE]\n\n"
 	got := streamResponseHelper(t, sse, "/chat/completions")
 	if got != sse {
 		t.Fatalf("got %d bytes, want %d bytes unchanged", len(got), len(sse))

@@ -5,9 +5,10 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"log/slog"
+	"mime"
+	"mime/multipart"
 	"net/http"
 	"strings"
 
@@ -26,12 +27,7 @@ func (e *headersSentError) Unwrap() error { return e.err }
 func (h *Handler) handleStreamingRequest(w http.ResponseWriter, r *http.Request, req copilot.Request) error {
 	resp, _, err := h.upstream.Do(r.Context(), req)
 	if err != nil {
-		var upstreamErr *copilot.UpstreamError
-		if errors.As(err, &upstreamErr) {
-			upstreamErr.WriteRawError(w)
-			return nil
-		}
-		return fmt.Errorf("upstream request failed: %w", err)
+		return err
 	}
 	defer resp.Body.Close()
 
@@ -56,10 +52,6 @@ var (
 	sseDoneMarker  = []byte("data: [DONE]")
 	streamKeyBytes = []byte(`"stream"`)
 	trueLitBytes   = []byte("true")
-	termCompleted  = []byte("event: response.completed")
-	termIncomplete = []byte("event: response.incomplete")
-	termFailed     = []byte("event: response.failed")
-	termError      = []byte("event: error")
 )
 
 // streamResponse streams the SSE response line by line.
@@ -69,7 +61,7 @@ func (h *Handler) streamResponse(w http.ResponseWriter, body io.ReadCloser, endp
 		return streamResponses(w, body)
 	}
 	if strings.HasPrefix(endpoint, "/v1/images/") {
-		return relayStream(w, body)
+		return copilot.RelaySSE(w, body)
 	}
 
 	flusher, canFlush := w.(http.Flusher)
@@ -94,6 +86,22 @@ func (h *Handler) streamResponse(w http.ResponseWriter, body io.ReadCloser, endp
 			// termination and may send data: [DONE] before response.completed.
 			if !isResponses && bytes.Equal(bytes.TrimSpace(trimmed), sseDoneMarker) {
 				slog.Debug("stream done", "endpoint", endpoint)
+				// Preserve or supply the trailing blank line so standard SSE parsers emit [DONE].
+				if !bytes.HasSuffix(line, []byte("\n")) {
+					if _, writeErr := w.Write([]byte("\n")); writeErr != nil {
+						return writeErr
+					}
+				}
+				nextLine, nextErr := reader.ReadBytes('\n')
+				if len(nextLine) > 0 && len(bytes.TrimRight(nextLine, "\r\n")) == 0 {
+					if _, writeErr := w.Write(nextLine); writeErr != nil {
+						return writeErr
+					}
+				} else if nextErr == nil || errors.Is(nextErr, io.EOF) {
+					if _, writeErr := w.Write([]byte("\n")); writeErr != nil {
+						return writeErr
+					}
+				}
 				if canFlush {
 					flusher.Flush()
 				}
@@ -101,8 +109,8 @@ func (h *Handler) streamResponse(w http.ResponseWriter, body io.ReadCloser, endp
 			}
 
 			// Responses API termination events.
-			if isResponses && isResponsesTerminationEventBytes(trimmed) {
-				slog.Debug("stream termination event", "endpoint", endpoint, "event", string(bytes.TrimSpace(trimmed)))
+			if isResponses && isResponsesTerminationEvent(string(trimmed)) {
+				slog.Debug("stream termination event", "endpoint", endpoint, "event", strings.TrimSpace(string(trimmed)))
 				// Write remaining data lines for this event, then stop.
 				for {
 					remaining, remErr := reader.ReadBytes('\n')
@@ -140,41 +148,6 @@ func (h *Handler) streamResponse(w http.ResponseWriter, body io.ReadCloser, endp
 	}
 }
 
-// relayStream copies an SSE stream unchanged, flushing at event boundaries.
-// It has no line limit: a streamed image is one base64 data line of several MiB.
-func relayStream(w http.ResponseWriter, body io.Reader) error {
-	flusher, canFlush := w.(http.Flusher)
-	reader := bufio.NewReaderSize(body, 64*1024)
-	for {
-		line, err := reader.ReadBytes('\n')
-		if len(line) > 0 {
-			if _, writeErr := w.Write(line); writeErr != nil {
-				return writeErr
-			}
-			if canFlush && len(bytes.TrimRight(line, "\r\n")) == 0 {
-				flusher.Flush()
-			}
-		}
-		if errors.Is(err, io.EOF) {
-			if canFlush {
-				flusher.Flush()
-			}
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-	}
-}
-
-func isResponsesTerminationEventBytes(line []byte) bool {
-	trimmed := bytes.TrimSpace(line)
-	return bytes.Equal(trimmed, termCompleted) ||
-		bytes.Equal(trimmed, termIncomplete) ||
-		bytes.Equal(trimmed, termFailed) ||
-		bytes.Equal(trimmed, termError)
-}
-
 // isResponsesTerminationEvent checks if an SSE event line indicates
 // stream termination for the Responses API.
 func isResponsesTerminationEvent(line string) bool {
@@ -185,7 +158,7 @@ func isResponsesTerminationEvent(line string) bool {
 		line == "event: error"
 }
 
-// isStreamingRequest checks if the request body wants streaming.
+// isStreamingRequest checks if a JSON request body asks for streaming.
 func isStreamingRequest(body []byte) bool {
 	trimmed := bytes.TrimLeft(body, " \t\r\n")
 	if len(trimmed) == 0 || trimmed[0] != '{' {
@@ -201,4 +174,32 @@ func isStreamingRequest(body []byte) bool {
 		return false
 	}
 	return top.Stream
+}
+
+// isStreamingPayload detects streaming for both JSON and multipart/form-data
+// payloads (such as /v1/images/edits with stream=true).
+func isStreamingPayload(body []byte, contentType string) bool {
+	if isStreamingRequest(body) {
+		return true
+	}
+	mediaType, params, err := mime.ParseMediaType(contentType)
+	if err != nil || !strings.HasPrefix(mediaType, "multipart/") || params["boundary"] == "" {
+		return false
+	}
+	if !bytes.Contains(body, []byte(`name="stream"`)) {
+		return false
+	}
+	mr := multipart.NewReader(bytes.NewReader(body), params["boundary"])
+	for {
+		part, err := mr.NextPart()
+		if err != nil {
+			return false
+		}
+		if part.FormName() == "stream" {
+			val, _ := io.ReadAll(io.LimitReader(part, 16))
+			part.Close()
+			return strings.EqualFold(strings.TrimSpace(string(val)), "true")
+		}
+		part.Close()
+	}
 }

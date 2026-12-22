@@ -83,6 +83,27 @@ func TestImages_EditsForwardMultipartUnchanged(t *testing.T) {
 	}
 }
 
+func TestImages_EditsStreamMultipart(t *testing.T) {
+	var got upstreamCall
+	stream := "event: image_edit.partial_image\ndata: {\"b64_json\":\"AAAA\"}\n\n" +
+		"event: image_edit.completed\ndata: {\"b64_json\":\"BBBB\"}\n\n"
+	h := imageUpstream(t, &got, http.StatusOK, "text/event-stream", stream)
+
+	var form bytes.Buffer
+	mw := multipart.NewWriter(&form)
+	mw.WriteField("model", "gpt-image-2.5-flare")
+	mw.WriteField("prompt", "add a hat")
+	mw.WriteField("stream", "true")
+	part, _ := mw.CreateFormFile("image", "icon.png")
+	part.Write([]byte("\x89PNG\r\n\x1a\n binary"))
+	mw.Close()
+
+	rec := serve(h, "/v1/images/edits", mw.FormDataContentType(), form.Bytes())
+	if rec.Code != http.StatusOK || rec.Header().Get("Content-Type") != "text/event-stream" || rec.Body.String() != stream {
+		t.Fatalf("got %d [%s] %q, want 200 text/event-stream with stream body", rec.Code, rec.Header().Get("Content-Type"), rec.Body.String())
+	}
+}
+
 func TestImages_StreamRelaysLinesOverOneMiB(t *testing.T) {
 	var got upstreamCall
 	partial := strings.Repeat("A", 2<<20) // a base64 image is one SSE line of several MiB

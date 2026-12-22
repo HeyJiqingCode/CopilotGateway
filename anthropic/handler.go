@@ -3,7 +3,6 @@
 package anthropic
 
 import (
-	"bufio"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -68,12 +67,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		slog.Info("anthropic request", "endpoint", "/v1/messages", "model", model, "stream", req.stream, "messages", req.messageCount, "duration_ms", time.Since(start).Milliseconds())
 	}()
 
-	// 能力信息仅用于判断模型是否支持 reasoning effort(驱动下方的剥离逻辑)。
-	// 该端点只服务原生支持 /v1/messages 的 Claude 模型,一律直通上游。
-	modelInfo := h.getModelInfo(r.Context(), model)
-
-	// 仅当模型确定不支持 reasoning effort 且客户端确实发了 output_config/thinking 时才剥离。
-	dropReasoning := (req.has("output_config") || req.has("thinking")) && !copilot.SupportsReasoningEffort(modelInfo)
+	// 仅当客户端确实发了 output_config/thinking 时才查询模型目录,避免 /models 缓存过期拖慢所有普通请求。
+	dropReasoning := false
+	if req.has("output_config") || req.has("thinking") {
+		modelInfo := h.getModelInfo(r.Context(), model)
+		dropReasoning = !copilot.SupportsReasoningEffort(modelInfo)
+	}
 	// 客户端的 anthropic-beta 原样转发;上游仅在带 context-management beta 时接受 context_management。
 	betas := strings.Join(r.Header.Values("anthropic-beta"), ",")
 	dropContextManagement := req.has("context_management") && !hasContextManagementBeta(betas)
@@ -117,8 +116,7 @@ func (h *Handler) handleNativeMessagesPassthrough(w http.ResponseWriter, r *http
 		return
 	}
 
-	flusher, ok := w.(http.Flusher)
-	if !ok {
+	if _, ok := w.(http.Flusher); !ok {
 		writeError(w, http.StatusInternalServerError, errTypeAPI, "Streaming unsupported")
 		return
 	}
@@ -132,28 +130,8 @@ func (h *Handler) handleNativeMessagesPassthrough(w http.ResponseWriter, r *http
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
-	reader := bufio.NewReaderSize(resp.Body, 32*1024)
-	for {
-		line, err := reader.ReadBytes('\n')
-		if len(line) > 0 {
-			if _, writeErr := w.Write(line); writeErr != nil {
-				slog.Error("failed to write native /messages stream", "error", writeErr)
-				return
-			}
-			// Flush at SSE event boundaries (blank lines) instead of every line
-			// to reduce syscall overhead while maintaining correct SSE delivery.
-			if isBlankSSELine(line) {
-				flusher.Flush()
-			}
-		}
-
-		if errors.Is(err, io.EOF) {
-			return
-		}
-		if err != nil {
-			slog.Error("error reading native /messages stream", "error", err)
-			return
-		}
+	if err := copilot.RelaySSE(w, resp.Body); err != nil {
+		copilot.LogRequestError("native /messages stream interrupted", err)
 	}
 }
 
@@ -171,18 +149,6 @@ func writeUpstreamFailure(w http.ResponseWriter, msg string, err error) {
 	}
 	copilot.LogRequestError(msg, err)
 	writeError(w, http.StatusBadGateway, errTypeAPI, "Upstream request failed")
-}
-
-// isBlankSSELine reports whether line consists solely of newline characters
-// (\r and/or \n). SSE uses blank lines to delimit events; flushing only at
-// these boundaries reduces syscall overhead while keeping delivery prompt.
-func isBlankSSELine(line []byte) bool {
-	for _, b := range line {
-		if b != '\r' && b != '\n' {
-			return false
-		}
-	}
-	return len(line) > 0
 }
 
 // writeReauthRequired answers a lost GitHub authorization with a 403

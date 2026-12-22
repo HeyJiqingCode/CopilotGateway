@@ -40,3 +40,30 @@ func TestServeHTTP_UnreachableUpstreamReturns502(t *testing.T) {
 		}
 	}
 }
+
+func TestServeHTTP_SkipsModelsLookupWithoutReasoningFields(t *testing.T) {
+	modelsCalled := 0
+	fakeUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/models" {
+			modelsCalled++
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		w.Write([]byte(`{"id":"msg_1","type":"message","content":[{"type":"text","text":"ok"}]}`))
+	}))
+	defer fakeUpstream.Close()
+
+	uc := copilot.NewClient(testutil.TokenProvider{BaseURL: fakeUpstream.URL}, nil)
+	h := NewHandler(uc, copilot.NewModels(uc, time.Minute))
+
+	body := `{"model":"claude-opus-5.5","max_tokens":16,"messages":[{"role":"user","content":"hi"}]}`
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest("POST", "/v1/messages", strings.NewReader(body)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s; want 200", rec.Code, rec.Body.String())
+	}
+	if modelsCalled != 0 {
+		t.Fatalf("/models called %d times, want 0 when request has no thinking/output_config", modelsCalled)
+	}
+}

@@ -97,7 +97,7 @@ func (h *Handler) handlePassthrough(w http.ResponseWriter, r *http.Request, endp
 		Endpoint:     endpoint,
 		Body:         body,
 		QueryString:  r.URL.RawQuery,
-		Stream:       isStreamingRequest(body),
+		Stream:       isStreamingPayload(body, r.Header.Get("Content-Type")),
 		ExtraHeaders: collectForwardHeaders(r),
 	}
 	if req.Stream {

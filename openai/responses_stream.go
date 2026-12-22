@@ -26,8 +26,7 @@ type responseItemID struct {
 }
 
 const (
-	maxResponsesSSELine  = 1 << 20  // retain the legacy per-line limit
-	maxResponsesSSEEvent = 50 << 20 // allow valid multiline events larger than one line
+	maxResponsesSSEEvent = 50 << 20 // allow large single-line or multiline events (e.g. response.completed)
 )
 
 type responsesEventProbe struct {
@@ -161,7 +160,7 @@ func (s *responsesIDs) processEvent(data []byte, probe *responsesEventProbe, kin
 	if err := json.Unmarshal(data, &obj); err != nil {
 		return nil, err
 	}
-	changed, err := s.normalize(obj, kind)
+	changed, err := s.normalize(obj)
 	if err != nil || !changed {
 		return nil, err
 	}
@@ -179,10 +178,7 @@ func parseOutputIndex(raw json.RawMessage) (int, bool) {
 	return index, true
 }
 
-func (s *responsesIDs) normalize(event map[string]json.RawMessage, kind string) (bool, error) {
-	if !strings.HasPrefix(kind, "response.") {
-		return false, nil
-	}
+func (s *responsesIDs) normalize(event map[string]json.RawMessage) (bool, error) {
 	changed := false
 	var index int
 	if raw, exists := event["output_index"]; exists && string(raw) != "null" && json.Unmarshal(raw, &index) == nil && index >= 0 {
@@ -319,16 +315,10 @@ func splitSSEEvents(data []byte, atEOF bool) (int, []byte, error) {
 		if b != '\n' {
 			continue
 		}
-		if i-start >= maxResponsesSSELine {
-			return 0, nil, fmt.Errorf("Responses SSE line exceeds %d bytes", maxResponsesSSELine)
-		}
 		if i == start || (i == start+1 && data[start] == '\r') {
 			return i + 1, data[:i+1], nil
 		}
 		start = i + 1
-	}
-	if len(data)-start >= maxResponsesSSELine {
-		return 0, nil, fmt.Errorf("Responses SSE line exceeds %d bytes", maxResponsesSSELine)
 	}
 	if atEOF && len(data) > 0 {
 		return len(data), data, nil

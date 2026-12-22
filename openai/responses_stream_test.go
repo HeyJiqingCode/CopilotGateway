@@ -348,8 +348,10 @@ func TestResponsesIDs_IOFailuresAndEOF(t *testing.T) {
 	if err := streamResponses(responseErrorWriter{w}, strings.NewReader("data: {}\n\n")); !errors.Is(err, io.ErrClosedPipe) {
 		t.Fatalf("write error hidden: %v", err)
 	}
-	if err := streamResponses(w, strings.NewReader("data: "+strings.Repeat("x", 1024*1024))); err == nil {
-		t.Fatal("oversized frame should fail explicitly")
+	big := strings.Repeat("x", 1536*1024)
+	largeLine := "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"final\",\"output\":[]},\"blob\":\"" + big + "\"}\n\n"
+	if got := streamResponseHelper(t, largeLine, "/responses"); got != largeLine {
+		t.Fatalf("single SSE line exceeding 1 MiB was truncated: got %d bytes, want %d", len(got), len(largeLine))
 	}
 	input := `data: {"type":"response.completed","response":{"id":"final","output":[]}}`
 	if got := streamResponseHelper(t, input, "/responses"); got != input {
