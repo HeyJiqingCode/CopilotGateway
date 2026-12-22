@@ -119,14 +119,14 @@ func main() {
 		w.Write([]byte(`{"status":"ok"}`))
 	})
 
-	// Web UI:仅当同时配置了用户名和密码时才注册路由,
-	// 未配置时这些路径落到 mux 的 404,不暴露任何页面。
 	// Release check: a newer GitHub release is logged and shown on the dashboard.
 	updates := newUpdateChecker(version)
 	if cfg.updateCheck {
 		go updates.run(ctx, 6*time.Hour)
 	}
 
+	// Web UI:仅当同时配置了用户名和密码时才注册路由,
+	// 未配置时这些路径落到 mux 的 404,不暴露任何页面。
 	if webCfg, ok := web.ConfigFromEnv(); ok {
 		webCfg.APIKeys = apiKeys
 		if cfg.updateCheck {

@@ -18,35 +18,35 @@ const CGW = (() => {
   }
 
   // Theme defaults to the OS color scheme until the user toggles it explicitly.
-  function getTheme() {
-    let saved = null;
-    try { saved = localStorage.getItem(THEME_KEY); } catch { /* storage blocked */ }
-    if (saved === 'light' || saved === 'dark') return saved;
-    return window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+  function readSavedTheme() {
+    try {
+      const saved = localStorage.getItem(THEME_KEY);
+      if (saved === 'light' || saved === 'dark') return saved;
+    } catch { /* storage blocked */ }
+    return null;
   }
 
+  let currentTheme = readSavedTheme() || (window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+
+  function getTheme() { return currentTheme; }
+
   function applyTheme(theme) {
+    currentTheme = theme;
     document.documentElement.dataset.theme = theme;
     document.documentElement.style.colorScheme = theme;
   }
 
-  function setTheme(theme) {
-    try { localStorage.setItem(THEME_KEY, theme); } catch { /* storage blocked */ }
-    applyTheme(theme);
-  }
-
   function toggleTheme() {
-    const next = getTheme() === 'dark' ? 'light' : 'dark';
-    setTheme(next);
+    const next = currentTheme === 'dark' ? 'light' : 'dark';
+    try { localStorage.setItem(THEME_KEY, next); } catch { /* storage blocked */ }
+    applyTheme(next);
     return next;
   }
 
   // Apply immediately when loaded in <head> so the page never flashes the wrong theme.
-  applyTheme(getTheme());
+  applyTheme(currentTheme);
   window.matchMedia?.('(prefers-color-scheme: dark)').addEventListener?.('change', e => {
-    let saved = null;
-    try { saved = localStorage.getItem(THEME_KEY); } catch { /* storage blocked */ }
-    if (!saved) applyTheme(e.matches ? 'dark' : 'light');
+    if (!readSavedTheme()) applyTheme(e.matches ? 'dark' : 'light');
   });
 
   function esc(value) {
@@ -88,5 +88,5 @@ const CGW = (() => {
     start();
   }
 
-  return { getLang, setLang, getTheme, setTheme, toggleTheme, esc, icon, toast };
+  return { getLang, setLang, getTheme, toggleTheme, esc, icon, toast };
 })();

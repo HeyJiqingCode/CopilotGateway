@@ -41,7 +41,7 @@ A lightweight Go gateway/proxy that exposes GitHub Copilot as OpenAI-compatible 
 
 ## Web Dashboard
 
-A login-protected page at `/` that shows the live model catalog: every callable model with a provider filter and per-model details (limits, capabilities, short- and long-context pricing), a Fetch button that pulls a fresh catalog from upstream, plus one-click copy of the Anthropic/OpenAI base URLs and gateway API keys.
+A login-protected page at `/` with light and dark themes that shows the live model catalog grouped into cards: every callable model with instant search, provider and endpoint filters, and per-model details (limits, capabilities, short- and long-context pricing), a Fetch button that pulls a fresh catalog from upstream, plus one-click copy of the Anthropic/OpenAI base URLs and gateway API keys.
 
 **Disabled by default.** It only exists when **both** `COPILOTGW_WEB_USERNAME` and `COPILOTGW_WEB_PASSWORD` are set, otherwise all web paths return 404 and the gateway behaves as a pure API gateway, exactly as before.
 

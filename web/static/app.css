@@ -20,7 +20,6 @@
 
   /* Single primary brand accent */
   --accent: #4f46e5;
-  --accent-hover: #4338ca;
   --accent-text: #4338ca;
   --accent-fg: #ffffff;
   --accent-soft: rgba(79, 70, 229, 0.08);
@@ -79,7 +78,6 @@
   --text-4: #4d566b;
 
   --accent: #6366f1;
-  --accent-hover: #7478f7;
   --accent-text: #a5b4fc;
   --accent-fg: #ffffff;
   --accent-soft: rgba(99, 102, 241, 0.15);
@@ -637,7 +635,6 @@ fieldset { margin: 0; padding: 0; border: 0; min-width: 0; }
 .rows > div:last-child { border-bottom: 0; }
 .rows dt { color: var(--text-3); font-size: 12.5px; white-space: nowrap; }
 .rows dd { margin: 0; text-align: right; font-size: 12.5px; color: var(--text); overflow-wrap: anywhere; }
-.rows .tag + .tag { margin-left: 4px; }
 .rows > div.is-block { grid-template-columns: 1fr; gap: 4px; }
 .rows > div.is-block dd { text-align: left; color: var(--text-2); line-height: 1.6; }
 .rows a { color: var(--accent-text); text-decoration: none; }

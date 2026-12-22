@@ -136,7 +136,7 @@ const I18N = {
     pricingDocs: '查看 GitHub 价格说明', policyEnabled: '已启用', policyDisabled: '已停用',
     tier: '上下文', shortContext: '短上下文', longContext: '长上下文', allContext: '全部',
     toolCalls: '工具调用', structured: '结构化输出', streaming: '流式', vision: '视觉', effort: 'Reasoning effort', adaptive: '自适应思考',
-    supported: '支持', parallel: '支持 · 可并行',
+    supported: '支持',
   },
   en: {
     docTitle: 'Model Catalog · CopilotGateway', fetch: 'Fetch catalog', account: 'Account', language: 'Language', langName: 'English', logout: 'Sign out',
@@ -172,7 +172,7 @@ const I18N = {
     pricingDocs: 'See GitHub pricing', policyEnabled: 'Enabled', policyDisabled: 'Disabled',
     tier: 'Context', shortContext: 'Short context', longContext: 'Long context', allContext: 'All',
     toolCalls: 'Tool calls', structured: 'Structured outputs', streaming: 'Streaming', vision: 'Vision', effort: 'Reasoning effort', adaptive: 'Adaptive thinking',
-    supported: 'Supported', parallel: 'Supported · parallel',
+    supported: 'Supported',
   },
 };
 
@@ -830,13 +830,13 @@ async function loadModels(fromUpstream = false) {
 function flashCopied(btn) {
   const use = btn.querySelector('use');
   if (!use) return;
-  const orig = use.getAttribute('href');
+  if (!btn._copyOrig) btn._copyOrig = use.getAttribute('href');
   clearTimeout(btn._copyTimer);
   btn.classList.add('is-copied');
   use.setAttribute('href', '/web/assets/icons.svg#check');
   btn._copyTimer = setTimeout(() => {
     btn.classList.remove('is-copied');
-    use.setAttribute('href', orig);
+    use.setAttribute('href', btn._copyOrig);
   }, 1500);
 }
 
