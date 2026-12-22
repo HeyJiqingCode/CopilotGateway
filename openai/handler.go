@@ -34,7 +34,7 @@ func NewHandler(uc *copilot.Client, mc *copilot.Models) *Handler {
 }
 
 // ServeHTTP routes /v1/models, /v1/chat/completions, /v1/responses, the
-// image endpoints and /v1/decisions.
+// image endpoints, /v1/decisions and /v1/systemone.
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
 
@@ -49,7 +49,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.handleModels(w, r)
 	case "/chat/completions", "/responses":
 		h.handlePassthrough(w, r, endpoint)
-	case "/images/generations", "/images/edits", "/decisions":
+	case "/images/generations", "/images/edits", "/decisions", "/systemone":
 		// Copilot serves these under /v1, as its model catalog declares.
 		h.handlePassthrough(w, r, "/v1"+endpoint)
 	default:
