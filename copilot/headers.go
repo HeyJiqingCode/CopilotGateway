@@ -12,10 +12,10 @@ import (
 
 // 默认版本头 — 与 README 中的默认配置保持一致
 const (
-	defaultCopilotUserAgent    = "GitHubCopilotChat/0.70.0"
-	defaultEditorVersion       = "vscode/1.142.0"
-	defaultEditorPluginVersion = "copilot-chat/0.70.0"
-	defaultAPIVersion          = "2026-06-01"
+	defaultCopilotUserAgent    = "GitHubCopilotChat/0.79.0"
+	defaultEditorVersion       = "vscode/1.151.1"
+	defaultEditorPluginVersion = "copilot-chat/0.79.0"
+	defaultAPIVersion          = "2026-08-01"
 )
 
 // 伪装的客户端版本头。进程内全局唯一,启动时由 ConfigureFromEnv 一次性覆盖,

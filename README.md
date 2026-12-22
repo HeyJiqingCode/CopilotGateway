@@ -160,10 +160,10 @@ Enter the code and the gateway recovers without a restart. The same code is also
 | `COPILOTGW_RESPONSES_ID_COMPAT` | Normalize drifting Responses output item IDs; see [streaming compatibility](#streaming-compatibility) | `true` |
 | `COPILOTGW_AUTO_REVIEW_MODEL` | Model that replaces `codex-auto-review`, the pseudo-model Codex sends for automatic approval review and Copilot rejects, e.g. `gpt-6-luna` | _unset — forwarded unchanged_ |
 | `COPILOTGW_UPDATE_CHECK` | Check GitHub for a newer release and show it on the dashboard | `true` |
-| `COPILOTGW_EDITOR_VERSION` | Spoofed editor version header | `vscode/1.142.0` |
-| `COPILOTGW_PLUGIN_VERSION` | Spoofed plugin version header | `copilot-chat/0.70.0` |
-| `COPILOTGW_CHAT_USER_AGENT` | Spoofed Copilot Chat User-Agent | `GitHubCopilotChat/0.70.0` |
-| `COPILOTGW_API_VERSION` | GitHub Copilot API version header | `2026-06-01` |
+| `COPILOTGW_EDITOR_VERSION` | Spoofed editor version header | `vscode/1.151.1` |
+| `COPILOTGW_PLUGIN_VERSION` | Spoofed plugin version header | `copilot-chat/0.79.0` |
+| `COPILOTGW_CHAT_USER_AGENT` | Spoofed Copilot Chat User-Agent | `GitHubCopilotChat/0.79.0` |
+| `COPILOTGW_API_VERSION` | GitHub Copilot API version header | `2026-08-01` |
 | `COPILOTGW_WEB_USERNAME` | Web dashboard login username (dashboard enabled only when username & password are both set) | _unset — dashboard disabled_ |
 | `COPILOTGW_WEB_PASSWORD` | Web dashboard login password | _unset — dashboard disabled_ |
 | `COPILOTGW_WEB_SESSION_HOURS` | Web dashboard session lifetime (hours) | `24` |
@@ -172,7 +172,7 @@ Enter the code and the gateway recovers without a restart. The same code is also
 
 Newer models on Copilot (e.g. Opus 4.6/4.7/4.8, Sonnet 4.6/5, gpt-5.5/5.6) expose their context limits through the Copilot `/models` catalog on the base model ID. There are no `-1m` model variants to append; send the model ID as-is.
 
-The `/v1/models` gateway uses VS Code-style model metadata headers (`model-access`) and Copilot API version `2026-06-01`, matching the model catalog shape VS Code currently uses for long-context metadata. If VS Code shows a larger context window than this gateway, check that `COPILOTGW_API_VERSION` is not overridden to an older value.
+The `/v1/models` gateway uses VS Code-style model metadata headers (`model-access`) and Copilot API version `2026-08-01`, matching the model catalog shape VS Code currently uses for long-context metadata. If VS Code shows a larger context window than this gateway, check that `COPILOTGW_API_VERSION` is not overridden to an older value.
 
 ## Streaming compatibility
 
